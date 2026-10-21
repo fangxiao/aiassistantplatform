@@ -8,11 +8,11 @@
 
 ## M46 · 安全与治理底座(P0)
 
-- [ ] 1. HITL 工具审批:泛化 http_action 写确认闸门——任意工具 approval 模式
+- [x] 1. HITL 工具审批:泛化 http_action 写确认闸门——任意工具 approval 模式
       (守卫规则 severity=approval → input.confirm 挂起 → 续跑)
-- [ ] 2. YAML 命令守卫:规则=数据(工具×参数×正则×severity: block/warn/approval),
+- [x] 2. YAML 命令守卫:规则=数据(工具×参数×正则×severity: block/warn/approval),
       ~/.agentplatform/security/tool_guard.yaml,保存校验+恢复出厂+审计
-- [ ] 3. AGENTS.md 可执行契约:平台仓根新增(import 边界矩阵+hard bans+
+- [x] 3. AGENTS.md 可执行契约:平台仓根新增(import 边界矩阵+hard bans+
       Where-to-look 索引+豁免清单)
 - [x] 4. 中文工具名拼音化(注册/loop 工具名清洗,原名进描述)
 - [ ] 5. 首启防抢注核查(auth-hardening 018 对照 Octop 三件套,补缺即记)

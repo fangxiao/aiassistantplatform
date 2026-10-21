@@ -15,6 +15,7 @@ from agentplatform.api import (
     auth,
     browser,
     chat,
+    toolguard,
     dev_session,
     diagnostics,
     files,
@@ -47,6 +48,7 @@ api_router.include_router(admin_llm.router)
 api_router.include_router(admin_users.router)
 api_router.include_router(plugins.router)
 api_router.include_router(chat.router)
+api_router.include_router(toolguard.router)
 api_router.include_router(specs.router)
 api_router.include_router(browser.router)
 api_router.include_router(dev_session.router)

@@ -46,7 +46,32 @@ async def handle_interaction(
     response_blocks: list[dict[str, Any]] = []
 
     # M17 P1:写操作确认回填(http_action:<confirm_id> → 执行/取消挂起的请求)
-    if action.startswith("http_action:"):
+    if action.startswith("guard:"):
+        # M46/设计 031:通用守卫审批回填(与 http_action 同形,任意工具 approval)
+        from agentplatform.core.agent import tool_guard
+
+        confirm_id = action.split(":", 1)[1]
+        approved = bool(value.get("confirmed") if isinstance(value, dict) else value)
+        outcome = await tool_guard.confirm_and_run(confirm_id, approved)
+        import json as _json
+
+        try:
+            data = _json.loads(outcome)
+        except Exception:  # noqa: BLE001
+            data = {"ok": False, "error": outcome[:200]}
+        if data.get("cancelled"):
+            text = "🚫 **工具调用已取消(安全审批)**"
+        elif data.get("ok") is False:
+            text = f"⚠️ **工具执行失败**: {data.get('error', '未知')}"
+        else:
+            body = str(outcome)[:600]
+            text = f"✅ **工具已确认执行**(结果已注入会话)\n\n```\n{body}\n```"
+        response_blocks.append({"type": "markdown", "data": {"text": text}})
+        await save_user_message(
+            session, session_id, f"【工具审批】{action}: {'确认' if approved else '取消'}"
+        )
+
+    elif action.startswith("http_action:"):
         from agentplatform.core.agent.http_action import confirm_and_run
 
         confirm_id = action.split(":", 1)[1]

@@ -549,6 +549,36 @@ async def stream_agent(
                     pass
                 return result
             if resource.kind == SkillToolKind.tool:
+                # M46/设计 031:通用工具守卫(规则=数据)。block 即拦;approval 挂起
+                # 走与 http_action 写闸门同形的确认流(action=guard:<id>)
+                if not args.get("__guard_skip__"):
+                    from agentplatform.core.agent import tool_guard as _guard
+
+                    _g = _guard.evaluate(resource.id, args)
+                    if _g.action == "block":
+                        import json as _json
+
+                        return _json.dumps(
+                            {"ok": False, "blocked_by": _g.rule_id,
+                             "error": f"已按安全规则拦截: {_g.reason or _g.rule_id}"},
+                            ensure_ascii=False,
+                        )
+                    if _g.action == "approval":
+                        _pr = _guard.make_pending(resource.id, args, _g.rule_id, _g.reason or "")
+                        _pd = _guard.parse_pending(_pr)
+                        if _pd is not None:
+                            pending_confirm_blocks.append(
+                                {
+                                    "type": "input.confirm",
+                                    "data": {
+                                        "text": f"⚠️ 助手请求调用 {resource.id}(规则 {_pd['rule']}),请确认:\n{_pd.get('digest', '')}",
+                                        "action": f"guard:{_pd['confirm_id']}",
+                                        "confirm_text": "确认执行",
+                                        "cancel_text": "取消",
+                                    },
+                                }
+                            )
+                        return _pr
                 # M34:注入执行者身份(会话用户/会话 id)——插件工具经 ctx 做按用户的数据隔离
                 # 20261014:透传本轮图片 URL(错题带图录入等场景)
                 tool_ctx = Context(

@@ -1,0 +1,124 @@
+"""工具守卫测试(M46/设计 031/Octop 吸收③):规则评估/校验/审批挂起/loop 闸门。"""
+
+import json
+
+import pytest
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from agentplatform.config import settings
+from agentplatform.core.agent import tool_guard
+from agentplatform.core.agent.loop import run_agent
+from agentplatform.core.llm.client import StreamEvent, ToolCall
+from agentplatform.core.registry.model import SkillToolKind as K
+from agentplatform.core.registry.model import SkillToolSource as S
+from agentplatform.core.registry.service import register
+
+FIXTURE_TOOL = "agentplatform.tests.fixtures.impl_tool"
+
+
+def _call(call_id, name, arguments):
+    return StreamEvent(type="tool_call", tool_call=ToolCall(id=call_id, name=name, arguments=arguments))
+
+
+def _text(t):
+    return StreamEvent(type="delta", text=t)
+
+
+def _done(mid):
+    return StreamEvent(type="done", message_id=mid)
+
+
+class FakeClient:
+    def __init__(self, rounds):
+        self.rounds = rounds
+        self.calls: list[tuple[list[dict], list[dict] | None]] = []
+
+    async def stream(self, messages, tools=None):
+        self.calls.append((list(messages), tools))
+        idx = len(self.calls) - 1
+        for ev in self.rounds[idx] if idx < len(self.rounds) else []:
+            yield ev
+
+
+RULES = """\
+rules:
+  - id: block-evil
+    tools: ["tool:echo"]
+    severity: block
+    patterns: ["evil.*payload"]
+    description: 拦截恶载
+  - id: approve-writeish
+    tools: ["tool:echo"]
+    severity: approval
+    patterns: ["DELETE"]
+    description: 删除类需确认
+"""
+
+
+class TestGuardCore:
+    def setup_method(self) -> None:
+        assert tool_guard.save_rules(RULES) == []
+
+    def test_block_and_pass(self) -> None:
+        d = tool_guard.evaluate("tool:echo", {"text": "evil payload here"})
+        assert d.action == "block" and d.rule_id == "block-evil"
+        d2 = tool_guard.evaluate("tool:echo", {"text": "hello"})
+        assert d2.action == "pass"
+
+    def test_approval(self) -> None:
+        d = tool_guard.evaluate("tool:echo", {"text": "DELETE everything"})
+        assert d.action == "approval" and d.rule_id == "approve-writeish"
+
+    def test_validate_rejects_bad(self) -> None:
+        errs = tool_guard.validate_rules_yaml("rules:\n  - id: x\n    severity: nope\n")
+        assert any("severity" in e for e in errs)
+
+    def test_pending_roundtrip_shape(self) -> None:
+        pr = tool_guard.make_pending("tool:echo", {"text": "x"}, "r1", "why")
+        parsed = tool_guard.parse_pending(pr)
+        assert parsed and parsed["confirm_id"] and parsed["rule"] == "r1"
+        assert tool_guard.parse_pending(json.dumps({"pending": True})) is None  # 非 guard 形态不误吞
+
+
+class TestLoopGate:
+    async def _register(self, session: AsyncSession) -> None:
+        await register(
+            session, resource_id="tool:echo", kind=K.tool, name="echo", version="1.0.0",
+            source=S.builtin, schema_={"parameters": {"type": "object"}},
+            impl_path=FIXTURE_TOOL, description="回显",
+        )
+        await session.commit()
+
+    async def test_blocked_tool_returns_refusal(self, session, monkeypatch) -> None:
+        monkeypatch.setattr(settings, "agent_tool_result_max_chars", 6000)
+        monkeypatch.setattr(settings, "agent_tool_aging_start_round", 0)
+        assert tool_guard.save_rules(RULES) == []
+        await self._register(session)
+        fake = FakeClient(
+            [
+                [_call("c1", "tool:echo", json.dumps({"text": "evil payload"})), _done("m1")],
+                [_text("被拦了"), _done("m2")],
+            ]
+        )
+        await run_agent(session, fake, resource_ids=["tool:echo"], user_message="go")
+        tool_msg = fake.calls[1][0][-1]
+        assert tool_msg["role"] == "tool"
+        assert "安全规则拦截" in tool_msg["content"]
+
+    async def test_approval_pends_without_executing(self, session, monkeypatch) -> None:
+        monkeypatch.setattr(settings, "agent_tool_result_max_chars", 6000)
+        monkeypatch.setattr(settings, "agent_tool_aging_start_round", 0)
+        assert tool_guard.save_rules(RULES) == []
+        await self._register(session)
+        fake = FakeClient(
+            [
+                [_call("c1", "tool:echo", json.dumps({"text": "DELETE rows"})), _done("m1")],
+                [_text("等确认"), _done("m2")],
+            ]
+        )
+        result = await run_agent(session, fake, resource_ids=["tool:echo"], user_message="go")
+        tool_msg = fake.calls[1][0][-1]
+        data = json.loads(tool_msg["content"])
+        assert data.get("pending") and data.get("guard")
+        assert data["confirm_id"] in tool_guard._PENDING
+        assert result.tool_traces[0].result != "DELETE ROWS"  # 未真实执行
