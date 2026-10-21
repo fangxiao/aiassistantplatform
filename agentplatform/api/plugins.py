@@ -12,6 +12,7 @@ from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from agentplatform.core.auth.dependencies import (
+    get_current_user,
     is_admin,
     require_admin,
     require_developer,
@@ -22,6 +23,7 @@ from agentplatform.core.kb import service as kb_service
 from agentplatform.core.plugin.errors import PluginError
 from agentplatform.core.plugin.loader import (
     deploy_plugin,
+    is_plugin_visible,
     get_plugin,
     is_plugin_owner,
     list_plugins,
@@ -233,3 +235,33 @@ async def uninstall(
     await uninstall_plugin(session, plugin)
     await session.commit()
     return Response(status_code=204)
+
+
+@router.get("/{plugin_name}/ui/{file_path:path}")
+async def plugin_ui_asset(
+    plugin_name: str,
+    file_path: str,
+    session: AsyncSession = Depends(get_session),
+    user: User = Depends(get_current_user),
+) -> Response:
+    """插件 UI 静态资产(设计 028):installed_plugins/<name>/ 下受限读取。
+
+    仅对可见插件(过审/owner/admin)开放;路径 resolve 后必须仍在插件根内
+    (越界 404);MIME 限 js/json(渲染器入口与绑定清单,不开放任意文件)。
+    """
+    from pathlib import Path as _P
+
+    from sqlalchemy import select as _select
+
+    plugin = await session.scalar(_select(Plugin).where(Plugin.name == plugin_name))
+    if plugin is None or not is_plugin_visible(plugin, user):
+        raise HTTPException(status_code=404, detail={"message": "插件不存在"})
+    root = (_P.home() / ".agentplatform" / "installed_plugins" / plugin_name).resolve()
+    target = (root / file_path).resolve()
+    if target != root and root not in target.parents:
+        raise HTTPException(status_code=404, detail={"message": "不存在"})
+    suffix = target.suffix.lower().lstrip(".")
+    mime = {"js": "text/javascript", "mjs": "text/javascript", "json": "application/json"}.get(suffix)
+    if mime is None or not target.is_file():
+        raise HTTPException(status_code=404, detail={"message": "不存在"})
+    return Response(content=target.read_text(encoding="utf-8"), media_type=mime)

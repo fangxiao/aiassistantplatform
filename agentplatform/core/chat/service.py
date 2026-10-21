@@ -274,6 +274,13 @@ async def _load_session_doc_context(
         full = await _load_doc_context(current)
         if full:
             parts.append(full)
+        # 当轮 PDF 无论能否提出文本,都注入带 URL 的 doc_view 调用提示——
+        # 纯图 PDF 无文本时模型仍需知道附件存在且可看图(E2E ②实证缺此即盲)
+        for u in current:
+            if "pdf" in u.lower():
+                hint = _doc_view_hint_with_url(u)
+                if hint:
+                    parts.append(hint)
     for url in _collect_session_doc_urls(msgs, None):
         if url in current:
             continue
@@ -312,6 +319,16 @@ def _parse_doc_text_cached(local) -> str:
         _DOC_TEXT_CACHE.clear()
     _DOC_TEXT_CACHE[key] = (mtime, text)
     return text
+
+
+def _doc_view_hint_with_url(url: str) -> str:
+    """带 URL 的 doc_view 调用提示(模型需原样回传 url 参数,必须显式给出)。"""
+    from agentplatform.core.agent.doc_view import tool_hint
+
+    n = tool_hint(url)
+    if not n:
+        return ""
+    return f"【当前附件提示】{n.replace('传入本文件 URL 与页码', f'url 填 {url} ,pages 填页码')}"
 
 
 def _load_doc_digest(url: str) -> str:

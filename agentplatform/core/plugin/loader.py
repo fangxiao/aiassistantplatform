@@ -104,7 +104,28 @@ async def deploy_plugin(
     from agentplatform.core.plugin.env import get_plugin_data_dir
 
     get_plugin_data_dir(manifest.name)
+    _write_plugin_ui_files(manifest.name, manifest.ui_files)
     return plugin
+
+
+def _write_plugin_ui_files(plugin_name: str, ui_files: list) -> None:
+    """落盘随包 UI 产物(设计 028):installed_plugins/<name>/<相对路径>。
+
+    路径逐条清洗(resolve 后必须仍在插件根内),越界即拒——ui 内容与资源代码
+    同为插件作者产物,但文件名路径不可信。
+    """
+    if not ui_files:
+        return
+    from pathlib import Path as _P
+
+    root = _P.home() / ".agentplatform" / "installed_plugins" / plugin_name
+    for f in ui_files:
+        target = (root / f.path).resolve()
+        root_resolved = root.resolve()
+        if target != root_resolved and root_resolved not in target.parents:
+            raise PluginValidationError(f"ui_files 路径越界: {f.path!r}")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(f.content, encoding="utf-8")
 
 
 async def _register_resource(

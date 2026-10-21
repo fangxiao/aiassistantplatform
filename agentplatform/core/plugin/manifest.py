@@ -40,6 +40,22 @@ class RecommendedSchedule(BaseModel):
     interval_minutes: int | None = None  # schedule_type=interval
 
 
+class PluginUI(BaseModel):
+    """插件 UI 声明(设计 028/Octop 吸收②):自定义渲染器入口与绑定清单。"""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    entry: str  # ESM 入口,如 ui/dist/index.js
+    manifest: str = "ui/dist/manifest.json"  # renderer↔block 绑定清单
+
+
+class UiFile(BaseModel):
+    """随包 UI 文件(path 相对插件根,禁越界)。"""
+
+    path: str
+    content: str
+
+
 class PluginManifest(BaseModel):
     """插件清单(对应 plugin.yaml)。"""
 
@@ -53,6 +69,12 @@ class PluginManifest(BaseModel):
     model: str | None = None
     # 截断自动续写轮数(设计 025):None=继承平台默认(默认关);受全局 cap 钳制
     auto_continue_max_rounds: int | None = None
+    # 助手自定义渲染器(设计 028/Octop 吸收②):插件可自带前端 ESM 渲染
+    # output_block type="plugin.<renderer_id>" 的块;v1 为 vanilla ESM 契约
+    # (mount/unmount),React 注入留 v2
+    ui: PluginUI | None = None
+    # 部署随包的 UI 产物(相对插件根路径 + 文本内容;v1 不收二进制)
+    ui_files: list[UiFile] = []
     depends_on: list[str] = []
     # 20261015 方案 A 轻量版:推荐订阅(前端渲染订阅按钮 → 物化用户级任务)
     recommended_schedule: RecommendedSchedule | None = None

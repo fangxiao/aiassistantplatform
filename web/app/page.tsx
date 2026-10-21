@@ -2,6 +2,7 @@
 
 import React, { Suspense, useCallback, useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
+import { setPluginUiContext } from "../lib/pluginUi";
 import Composer from "../components/chat/Composer";
 import { ProviderModal } from "../components/chat/ProviderModal";
 import { PersonaSelect } from "../components/auth/PersonaSelect";
@@ -99,6 +100,21 @@ function ChatHome() {
     const u = getUser();
     setIsAdmin(u?.role === "admin");
   }, []);
+
+  // 插件自定义渲染器上下文(设计 028):当前会话助手声明了 ui 时激活
+  useEffect(() => {
+    if (!current?.plugin_id) {
+      setPluginUiContext(null);
+      return;
+    }
+    const asst = assistants.find((a) => a.id === current.plugin_id);
+    const ui = asst?.manifest?.ui as { entry?: string; manifest?: string } | undefined;
+    setPluginUiContext(
+      asst && ui?.entry
+        ? { pluginName: asst.name, entry: ui.entry, manifestPath: ui.manifest ?? "ui/dist/manifest.json" }
+        : null,
+    );
+  }, [current, assistants]);
 
   const selectSession = useCallback(async (s: SessionInfo) => {
     setCurrent(s);

@@ -4,6 +4,7 @@ import React, { useContext } from "react";
 import { ContentBlock } from "../../lib/types";
 import { registry } from "../../lib/registry/RendererRegistry";
 import { FallbackRenderer } from "./FallbackRenderer";
+import { PluginRenderer } from "./PluginRenderer";
 import { NestingContext } from "./blockContext";
 
 // 深度上下文 (003 v2.0 §7.2 最大嵌套深度 = 3);实现见 blockContext.ts,此处转发导出
@@ -21,6 +22,11 @@ export function BlockRenderer({ block, onInteract }: BlockRendererProps) {
 
   if (depth > 3) {
     return <FallbackRenderer block={block} reason="嵌套层级超过上限(>3)" />;
+  }
+
+  // 插件自定义渲染器(设计 028):plugin.<renderer_id> 前缀走插件自带 ESM
+  if (block.type.startsWith("plugin.")) {
+    return <PluginRenderer block={block} />;
   }
 
   const Component = registry.resolve(block.type);
