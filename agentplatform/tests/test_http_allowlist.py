@@ -7,6 +7,7 @@ import pytest
 
 from agentplatform.config import settings
 from agentplatform.core.agent.http_action import _allowlisted, run as http_action_run
+import agentplatform.core.storage.service  # noqa: F401 确保建表前模型已注册
 from agentplatform.core.agent.http_action import (
     set_extra_allowlist as set_extra,
 )
@@ -69,3 +70,39 @@ class TestAllowlistMerge:
         set_extra(["kayingai.com"])
         out = json.loads(await http_action_run({"url": "https://nope.example.org/x", "method": "GET"}))
         assert out.get("ok") is False and "不在动作白名单" in out.get("error", "")
+
+
+class TestPluginGlobalDocs:
+    """插件全局文档(设计 030/hub 1014):NULL user_id 维度与用户态隔离。"""
+
+    async def test_put_get_list_delete_and_isolation(self, session) -> None:
+        from agentplatform.core.storage import service as storage
+
+        r = await storage.put_global_doc(
+            session, plugin="savetoken", collection="baseline",
+            doc_id="free-for-dev", data={"items": 3, "v": 1},
+        )
+        assert r["created"] is True
+        # 覆盖语义
+        r2 = await storage.put_global_doc(
+            session, plugin="savetoken", collection="baseline",
+            doc_id="free-for-dev", data={"items": 4, "v": 2},
+        )
+        assert r2["created"] is False
+        got = await storage.get_global_doc(
+            session, plugin="savetoken", collection="baseline", doc_id="free-for-dev"
+        )
+        assert got == {"items": 4, "v": 2}
+        rows = await storage.list_global_docs(session, plugin="savetoken", collection="baseline")
+        assert rows and rows[0]["doc_id"] == "free-for-dev"
+        # 用户态隔离:用户维度的 list/get 不见全局行(反向由既有用例守护)
+        user_rows = await storage.list_docs(
+            session, plugin="savetoken", user_id="u-1", collection="baseline"
+        )
+        assert all(row.get("items") != 4 for row in user_rows)
+        assert await storage.delete_global_doc(
+            session, plugin="savetoken", collection="baseline", doc_id="free-for-dev"
+        )
+        assert await storage.get_global_doc(
+            session, plugin="savetoken", collection="baseline", doc_id="free-for-dev"
+        ) is None

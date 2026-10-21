@@ -170,3 +170,105 @@ async def delete_doc(
         )
     )
     return (res.rowcount or 0) > 0
+
+
+# ── 插件全局文档(设计 030/hub 20261021-1014):user_id NULL 维度 ──────────────
+
+
+async def put_global_doc(
+    db: AsyncSession,
+    *,
+    plugin: str,
+    collection: str,
+    doc_id: str,
+    data: dict,
+) -> dict:
+    """写入/覆盖插件全局文档(全插件共享基线;同 doc_id 原地更新)。"""
+    now = datetime.now(UTC)
+    existing = await db.scalar(
+        select(PluginData).where(
+            PluginData.plugin_name == plugin,
+            PluginData.user_id.is_(None),
+            PluginData.collection == collection,
+            PluginData.doc_id == doc_id,
+        )
+    )
+    if existing is not None:
+        existing.data = data
+        existing.updated_at = now
+        await db.flush()
+        return {"doc_id": doc_id, "created": False}
+    db.add(
+        PluginData(
+            plugin_name=plugin,
+            user_id=None,
+            collection=collection,
+            doc_id=doc_id,
+            data=data,
+            created_at=now,
+            updated_at=now,
+        )
+    )
+    await db.flush()
+    return {"doc_id": doc_id, "created": True}
+
+
+async def get_global_doc(
+    db: AsyncSession, *, plugin: str, collection: str, doc_id: str
+) -> dict | None:
+    row = await db.scalar(
+        select(PluginData).where(
+            PluginData.plugin_name == plugin,
+            PluginData.user_id.is_(None),
+            PluginData.collection == collection,
+            PluginData.doc_id == doc_id,
+        )
+    )
+    return row.data if row is not None else None
+
+
+async def list_global_docs(
+    db: AsyncSession,
+    *,
+    plugin: str,
+    collection: str,
+    filters: list[tuple[str, str, object]] | None = None,
+    order_by: str | None = None,
+    limit: int = 50,
+) -> list[dict]:
+    """列出插件全局文档(data 展开 + doc_id;filters/order_by 语义同用户态。"""
+    stmt = _scoped(plugin, collection, None)
+    stmt = _apply_filters(stmt, filters)
+    if order_by:
+        stmt = stmt.order_by(text(f"data->>'{order_by}'"))
+    else:
+        stmt = stmt.order_by(PluginData.updated_at.desc())
+    rows = await db.scalars(stmt.limit(max(1, min(limit, 500))))
+    return [{"doc_id": r.doc_id, **(r.data or {})} for r in rows]
+
+
+async def delete_global_doc(
+    db: AsyncSession, *, plugin: str, collection: str, doc_id: str
+) -> bool:
+    row = await db.scalar(
+        select(PluginData).where(
+            PluginData.plugin_name == plugin,
+            PluginData.user_id.is_(None),
+            PluginData.collection == collection,
+            PluginData.doc_id == doc_id,
+        )
+    )
+    if row is None:
+        return False
+    await db.delete(row)
+    await db.flush()
+    return True
+
+
+def _scoped(plugin: str, collection: str, user_id: str | None):
+    stmt = select(PluginData).where(
+        PluginData.plugin_name == plugin,
+        PluginData.user_id.is_(None),
+        PluginData.collection == collection,
+    )
+    return stmt

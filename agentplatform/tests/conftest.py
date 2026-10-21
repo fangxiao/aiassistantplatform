@@ -88,6 +88,12 @@ async def db_engine():
     except Exception as exc:  # noqa: BLE001  PG 不可达则跳过整套 DB 测试
         pytest.skip(f"PostgreSQL 不可用,跳过数据库测试: {exc}")
     engine = create_async_engine(TEST_URL, poolclass=NullPool)
+    # 建表前集中注册全部模型:此前依赖"恰好有测试模块导入"的传递注册,
+    # 任意子集运行(-k/单文件)会漏表(20261021 action_logs/plugin_data 两次踩坑)
+    import agentplatform.core.agent.action_log  # noqa: F401
+    import agentplatform.core.agent.trace_model  # noqa: F401
+    import agentplatform.core.artifacts.model  # noqa: F401
+    import agentplatform.core.storage.service  # noqa: F401(含 plugin_data 模型)
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.drop_all)
         # 打磨①:混合检索依赖 pg_trgm(contrib 自带;生产由迁移 d6f3a8b21c95 建)
