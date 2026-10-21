@@ -105,7 +105,7 @@ class TestCompactToolResult:
 
     def test_builtin_digests_declared_for_core_tools(self) -> None:
         # 平台内置映射至少覆盖三大高载荷工具(设计 024 §7)
-        assert {"tool:kb_search", "tool:web_search", "tool:http_action"} <= set(BUILTIN_RESULT_DIGESTS)
+        assert {"tool:kb_search", "tool:web_search", "tool:http_request"} <= set(BUILTIN_RESULT_DIGESTS)
 
 
 class TestAgeToolResult:
