@@ -168,6 +168,8 @@ async def run_agent(
     max_iterations: int = MAX_ITERATIONS,
     # 截断自动续写轮数(设计 025):0=关;由 chat 层按 manifest 声明钳制后传入
     auto_continue_rounds: int = 0,
+    # 插件级 http 白名单(设计 029):与全局并集,经 contextvar 注入 http_action
+    http_allowlist: list[str] | None = None,
     owner_id: str | None = None,
     allowed_kb_ids: list[uuid.UUID] | None = None,
     memories: list[str] | None = None,
@@ -198,6 +200,7 @@ async def run_agent(
         history=history,
         max_iterations=max_iterations,
         auto_continue_rounds=auto_continue_rounds,
+        http_allowlist=http_allowlist,
         owner_id=owner_id,
         allowed_kb_ids=allowed_kb_ids,
         memories=memories,
@@ -269,6 +272,8 @@ async def stream_agent(
     max_iterations: int = MAX_ITERATIONS,
     # 截断自动续写轮数(设计 025):0=关;chat 层按 manifest 声明 + 平台 cap 钳制
     auto_continue_rounds: int = 0,
+    # 插件级 http 白名单(设计 029):与全局并集,经 contextvar 注入 http_action
+    http_allowlist: list[str] | None = None,
     owner_id: str | None = None,
     plugin_desc: str | None = None,
     allowed_kb_ids: list[uuid.UUID] | None = None,
@@ -559,6 +564,10 @@ async def stream_agent(
 
     final_answer_seen = False  # 20261015:是否出现过终答轮(无工具调用的轮)
     empty_rounds = 0  # 20261017:连续空响应计数
+    # 设计 029:注入插件级 http 白名单(asyncio 子任务复制上下文,工具执行可见)
+    from agentplatform.core.agent.http_action import set_extra_allowlist as _set_extra_allow
+
+    _set_extra_allow(http_allowlist)
     # 设计 024 L1.5 簿记:每轮工具消息在 messages 中的索引;只原地改写不增删
     tool_msg_rounds: list[list[int]] = []
     aged_tool_indices: set[int] = set()

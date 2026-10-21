@@ -219,6 +219,7 @@ async def agent_stream_for_session(
         user_message=effective_message,
         history=prior,
         auto_continue_rounds=auto_continue_rounds,
+        http_allowlist=(manifest or {}).get("http_allowlist"),  # 设计 029:插件级并集
         owner_id=str(sess.user_id) if sess.user_id else None,
         plugin_desc=(plugin.manifest or {}).get("description") if plugin else None,
         display_name=(plugin.manifest or {}).get("display_name") if plugin else None,

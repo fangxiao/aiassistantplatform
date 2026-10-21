@@ -75,6 +75,9 @@ class PluginManifest(BaseModel):
     ui: PluginUI | None = None
     # 部署随包的 UI 产物(相对插件根路径 + 文本内容;v1 不收二进制)
     ui_files: list[UiFile] = []
+    # 插件级 http_request 域名白名单(设计 029/hub 1834):精确 host,禁通配符
+    # 与 IP;与全局 allowlist 并集生效,SSRF 防御不变;随发布审批一并被审
+    http_allowlist: list[str] = []
     depends_on: list[str] = []
     # 20261015 方案 A 轻量版:推荐订阅(前端渲染订阅按钮 → 物化用户级任务)
     recommended_schedule: RecommendedSchedule | None = None
@@ -107,7 +110,20 @@ def infer_display_name(description: str | None, default_name: str) -> str:
 
 def validate_manifest(manifest: PluginManifest) -> None:
     """结构校验;不通过抛 PluginValidationError(无 DB 依赖)。"""
+    import re as _re
+
     from agentplatform.core.plugin.errors import PluginValidationError
+
+    _HOST_RE = _re.compile(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$")
+    if len(manifest.http_allowlist) > 10:
+        raise PluginValidationError("http_allowlist 至多声明 10 个域名(设计 029)")
+    for h in manifest.http_allowlist:
+        host = h.strip().lower()
+        is_ipv4 = all(p.isdigit() for p in host.split(".")) and len(host.split(".")) == 4
+        if not _HOST_RE.match(host) or host != h or "*" in h or is_ipv4 or ":" in host:
+            raise PluginValidationError(
+                f"http_allowlist 域名非法(须精确 host、小写、禁通配符/IP): {h!r}"
+            )
     from agentplatform.core.registry.version import parse
 
     if not manifest.name.strip():

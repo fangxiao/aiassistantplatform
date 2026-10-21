@@ -28,6 +28,14 @@ import contextvars
 
 _ctx_user: contextvars.ContextVar[str] = contextvars.ContextVar("action_user", default="")
 _ctx_session = contextvars.ContextVar("action_session", default=None)
+# 插件级补充白名单(设计 029/hub 1834):当前会话插件在 plugin.yaml 声明的域名,
+# 由 loop 在 run 开始时注入;与全局 allowlist 取并集
+_ctx_extra_allow: contextvars.ContextVar[tuple] = contextvars.ContextVar("action_extra_allow", default=())
+
+
+def set_extra_allowlist(hosts: list[str] | None) -> None:
+    """loop 注入当前插件的 http_allowlist(小写化去空)。"""
+    _ctx_extra_allow.set(tuple({h.lower().strip() for h in (hosts or []) if h.strip()}))
 
 
 async def _audit(method: str, url: str, outcome: str, *, status_code: int | None = None, detail: str | None = None) -> None:
@@ -78,13 +86,15 @@ def _allowlisted(url: str) -> tuple[bool, str]:
     if parsed.scheme not in ("http", "https"):
         return False, f"仅允许 http/https 协议: {parsed.scheme or '(空)'}"
     allow = [h.lower().strip() for h in settings.action_http_allowlist if h.strip()]
-    if not allow:
+    extra = [h for h in _ctx_extra_allow.get()]
+    merged = list(dict.fromkeys([*allow, *extra]))
+    if not merged:
         return False, (
-            "动作能力未启用:需管理员配置 ACTION_HTTP_ALLOWLIST 域名白名单"
-            "(当前为空,所有请求被拒绝)"
+            "动作能力未启用:需管理员配置 ACTION_HTTP_ALLOWLIST 域名白名单,"
+            "或插件在 plugin.yaml 声明 http_allowlist(设计 029)"
         )
-    if host not in allow:
-        return False, f"域名 {host} 不在动作白名单内(允许: {', '.join(allow)})"
+    if host not in merged:
+        return False, f"域名 {host} 不在动作白名单内(允许: {', '.join(merged)})"
     return True, ""
 
 
