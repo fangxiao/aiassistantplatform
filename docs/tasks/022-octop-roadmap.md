@@ -15,7 +15,10 @@
 - [x] 3. AGENTS.md 可执行契约:平台仓根新增(import 边界矩阵+hard bans+
       Where-to-look 索引+豁免清单)
 - [x] 4. 中文工具名拼音化(注册/loop 工具名清洗,原名进描述)
-- [ ] 5. 首启防抢注核查(auth-hardening 018 对照 Octop 三件套,补缺即记)
+- [x] 5. 首启核查结论:已有 INITIAL_ADMIN_EMAIL 幂等引导首 admin(main lifespan);
+      缺 Octop 式「无用户全站 503+向导」形态。试用无碍;**上线公网前检查项**:
+      ① .env 配 INITIAL_ADMIN_EMAIL ② invite_required=True ③ plugin_review_required=True
+      (认证行为变更不夜间擅动,留用户晨间裁决)
 
 ## M47 · 生态入口与运行时韧性(P0-P1)
 
