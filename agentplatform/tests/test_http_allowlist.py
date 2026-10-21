@@ -78,31 +78,31 @@ class TestPluginGlobalDocs:
     async def test_put_get_list_delete_and_isolation(self, session) -> None:
         from agentplatform.core.storage import service as storage
 
-        r = await storage.put_global_doc(
+        r = await storage.put_plugin_doc(
             session, plugin="savetoken", collection="baseline",
             doc_id="free-for-dev", data={"items": 3, "v": 1},
         )
         assert r["created"] is True
         # 覆盖语义
-        r2 = await storage.put_global_doc(
+        r2 = await storage.put_plugin_doc(
             session, plugin="savetoken", collection="baseline",
             doc_id="free-for-dev", data={"items": 4, "v": 2},
         )
         assert r2["created"] is False
-        got = await storage.get_global_doc(
+        got = await storage.get_plugin_doc(
             session, plugin="savetoken", collection="baseline", doc_id="free-for-dev"
         )
         assert got == {"items": 4, "v": 2}
-        rows = await storage.list_global_docs(session, plugin="savetoken", collection="baseline")
+        rows = await storage.list_plugin_docs(session, plugin="savetoken", collection="baseline")
         assert rows and rows[0]["doc_id"] == "free-for-dev"
         # 用户态隔离:用户维度的 list/get 不见全局行(反向由既有用例守护)
         user_rows = await storage.list_docs(
             session, plugin="savetoken", user_id="u-1", collection="baseline"
         )
         assert all(row.get("items") != 4 for row in user_rows)
-        assert await storage.delete_global_doc(
+        assert await storage.delete_plugin_doc(
             session, plugin="savetoken", collection="baseline", doc_id="free-for-dev"
         )
-        assert await storage.get_global_doc(
+        assert await storage.get_plugin_doc(
             session, plugin="savetoken", collection="baseline", doc_id="free-for-dev"
         ) is None

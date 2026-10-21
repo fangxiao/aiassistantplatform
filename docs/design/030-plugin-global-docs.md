@@ -9,7 +9,7 @@
    (savetoken 明确反对 `__plugin__` 哨兵值污染按 user 的审计/清理——NULL 语义显式);
 2. partial unique index(`user_id IS NULL` 时 plugin+collection+doc_id 唯一),
    迁移 f7a3d8e2c5b4(降级先 DELETE NULL 行再复 NOT NULL);
-3. 服务层独立函数族(put/get/list/delete `_global_doc`),用户态路径零改动;
+3. 服务层独立函数族(put/get_plugin_doc、list/delete_plugin_docs),用户态路径零改动;
    隔离由查询谓词双向保证(用户态 `user_id ==` 不见 NULL 行);
 4. 访问面 v1:服务层 + 开发者 API 随用随加;运行时写入(AC-4.6 晋升链路)
    待 SDK 上下文注入方案与 savetoken 联调后补。

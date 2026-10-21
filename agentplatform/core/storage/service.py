@@ -175,7 +175,7 @@ async def delete_doc(
 # ── 插件全局文档(设计 030/hub 20261021-1014):user_id NULL 维度 ──────────────
 
 
-async def put_global_doc(
+async def put_plugin_doc(
     db: AsyncSession,
     *,
     plugin: str,
@@ -213,7 +213,7 @@ async def put_global_doc(
     return {"doc_id": doc_id, "created": True}
 
 
-async def get_global_doc(
+async def get_plugin_doc(
     db: AsyncSession, *, plugin: str, collection: str, doc_id: str
 ) -> dict | None:
     row = await db.scalar(
@@ -227,14 +227,14 @@ async def get_global_doc(
     return row.data if row is not None else None
 
 
-async def list_global_docs(
+async def list_plugin_docs(
     db: AsyncSession,
     *,
     plugin: str,
     collection: str,
     filters: list[tuple[str, str, object]] | None = None,
     order_by: str | None = None,
-    limit: int = 50,
+    limit: int = 100,
 ) -> list[dict]:
     """列出插件全局文档(data 展开 + doc_id;filters/order_by 语义同用户态。"""
     stmt = _scoped(plugin, collection, None)
@@ -247,7 +247,7 @@ async def list_global_docs(
     return [{"doc_id": r.doc_id, **(r.data or {})} for r in rows]
 
 
-async def delete_global_doc(
+async def delete_plugin_doc(
     db: AsyncSession, *, plugin: str, collection: str, doc_id: str
 ) -> bool:
     row = await db.scalar(

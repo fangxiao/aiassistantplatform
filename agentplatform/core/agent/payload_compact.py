@@ -22,7 +22,7 @@ HISTORY_TAIL_CHARS = 500
 BUILTIN_RESULT_DIGESTS = {
     "tool:kb_search": "知识库检索命中的文档片段原文(含来源与摘要);如需其余片段请缩小检索词重新调用",
     "tool:web_search": "联网搜索结果列表(标题/摘要/链接);需要具体条目详情请说明基于哪条结果",
-    "tool:http_action": "外部接口响应原文;如需完整响应请缩小请求参数重新调用",
+    "tool:http_request": "外部接口响应原文;如需完整响应请缩小请求参数重新调用",
 }
 
 

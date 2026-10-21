@@ -114,7 +114,7 @@ async def agent_stream_for_session(
         raise ChatError("会话不存在")
     # 打磨⑥:单文档即问——拉取文档正文(pdf 解析/md·txt 直读),注入 prompt
     # hub 20261021-1736:会话级附件常驻(当轮 + 历史轮 file 块回溯)
-    doc_context = await _load_session_doc_context(session, session_id, docs)
+    doc_context, _session_doc_urls = await _load_session_doc_context(session, session_id, docs)
     if save_input:
         await save_user_message(
             session, session_id, user_message, images=images, docs=docs
@@ -140,9 +140,9 @@ async def agent_stream_for_session(
 
         if _settings.multimodal_model:
             model = _settings.multimodal_model
-    elif docs and any("pdf" in str(u).lower() for u in docs):
-        # M44/设计 027:PDF 会话可能经 doc_view 看图,预先切多模态端点
-        # (loop 中途无法换端点;无图模型收到 image_url 会直接报错)
+    elif any("pdf" in str(u).lower() for u in _session_doc_urls):
+        # M44/设计 027(hub 2013 修正):会话级 PDF 判定——追问轮 docs 为空但
+        # 历史附件仍在,模型同样需要多模态端点与 doc_view 工具,否则幻觉托词
         from agentplatform.config import settings as _settings
 
         if _settings.multimodal_model:
@@ -182,9 +182,9 @@ async def agent_stream_for_session(
         resource_ids = [*resource_ids, NOTIFY_TOOL_ID]
     if HTTP_ACTION_TOOL_ID not in resource_ids:
         resource_ids = [*resource_ids, HTTP_ACTION_TOOL_ID]
-    # M44/设计 027:会话带 PDF 时下发 doc_view(页图按需渲染;无 PDF 会话不下发,
-    # 避免无关注册面)
-    if docs and any("pdf" in str(u).lower() for u in docs):
+    # M44/设计 027(hub 2013 修正):会话级 PDF 判定——只要会话历史里出现过 PDF
+    # 附件(当轮或历史轮),后续追问轮同样下发 doc_view;无 PDF 会话不下发
+    if any("pdf" in str(u).lower() for u in _session_doc_urls):
         from agentplatform.core.agent.doc_view import DOC_VIEW_TOOL_ID
 
         if DOC_VIEW_TOOL_ID not in resource_ids:
@@ -282,13 +282,13 @@ async def _load_session_doc_context(
                 hint = _doc_view_hint_with_url(u)
                 if hint:
                     parts.append(hint)
-    for url in _collect_session_doc_urls(msgs, None):
-        if url in current:
-            continue
+    prior = [u for u in _collect_session_doc_urls(msgs, None) if u not in current]
+    for url in prior:
         digest = _load_doc_digest(url)
         if digest:
             parts.append(digest)
-    return "\n\n".join(parts)
+    # 会话级文档全集(当轮 ∪ 历史;调用方据此判定 doc_view 下发与多模态路由)
+    return "\n\n".join(parts), [*current, *prior]
 
 
 _DOC_TEXT_CACHE: dict[str, tuple[float, str]] = {}  # path → (mtime_ns, 解析文本)

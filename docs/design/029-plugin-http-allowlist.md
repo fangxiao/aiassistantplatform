@@ -1,7 +1,7 @@
 # 029 · 插件级 http_request 域名白名单(Plugin HTTP Allowlist,M45/hub 20261021-1834)
 
 - 文档版本:v1.0(用户 2026-10-21 批准「按顺序全部做」;savetoken 诉求)
-- 关联:ADR 0008(三道闸门)、http_action(全局 allowlist)、设计 026(同构的助手声明制)
+- 关联:ADR 0008(三道闸门)、http_request(全局 allowlist)、设计 026(同构的助手声明制)
 
 ## 决策
 
