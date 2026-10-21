@@ -7,6 +7,7 @@
 此处仅登记其 RESOURCE 进 ALL——它经由 workbench 包导入。
 """
 
+from agentplatform.core.agent.doc_view import RESOURCE as _doc_view_resource
 from agentplatform.core.agent.html_render import RESOURCE as _html_render_resource
 from agentplatform.core.agent.http_action import RESOURCE as _http_action_resource
 from agentplatform.core.agent.image_gen import RESOURCE as _image_gen_resource
@@ -62,4 +63,5 @@ ALL: tuple[ResourceMeta, ...] = (
     _memory_resource,
     _http_action_resource,
     _notify_tool_resource,
+    _doc_view_resource,
 )

@@ -78,6 +78,7 @@ interface MessageItemProps {
   isLast?: boolean;
   onRegenerate?: () => void;
   onResume?: () => void;
+  onContinue?: () => void;
   onInteract?: (action: string, value: any, args?: Record<string, any>) => void;
   onSaveToKb?: (content: string) => void;
 }
@@ -88,6 +89,7 @@ export default function MessageItem({
   isLast = false,
   onRegenerate,
   onResume,
+  onContinue,
   onInteract,
   onSaveToKb,
 }: MessageItemProps) {
@@ -243,6 +245,17 @@ export default function MessageItem({
             {blocks.map((block, i) => (
               <BlockRenderer key={i} block={block} onInteract={onInteract} />
             ))}
+            {/* 截断续写(hub 20261021-1043):max_tokens 截断的消息可一键接着写 */}
+            {!isStreaming && message.role === "assistant" && message.truncated && onContinue && (
+              <button
+                type="button"
+                onClick={onContinue}
+                className="mt-2 inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-2 py-1 text-[10px] text-indigo-700 transition hover:border-indigo-400 hover:text-indigo-800"
+                title="该回复因达到最大输出长度被截断,点击从截断处继续(已输出内容不重复生成)"
+              >
+                ▶️ 继续生成
+              </button>
+            )}
             {/* 断点续跑(ADR 0009):中断草稿可从断点继续 */}
             {!isStreaming && message.role === "assistant" && message.resumable && onResume && (
               <button

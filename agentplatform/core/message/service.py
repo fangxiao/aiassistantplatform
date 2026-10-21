@@ -5,10 +5,12 @@
 """
 
 import uuid
+from datetime import datetime
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from agentplatform.config import settings
 from agentplatform.core.message.model import Message, MessageRole
 
 
@@ -150,6 +152,33 @@ async def list_messages(
     return list(rows)
 
 
+async def _nearest_artifact_ref(
+    session: AsyncSession, session_id: uuid.UUID, at: datetime, window_seconds: int = 120
+) -> str | None:
+    """设计 024 L2:与消息时间邻近(±window 秒)的会话交付物名,无则 None。
+
+    邻近匹配,匹配不到不附引用(不引入强依赖);失败静默,不影响历史组装。
+    """
+    try:
+        from agentplatform.core.artifacts.model import Artifact
+
+        rows = await session.scalars(
+            select(Artifact).where(Artifact.session_id == session_id)
+        )
+        best, best_dt = None, None
+        for a in rows:
+            if a.created_at is None:
+                continue
+            dt = abs((a.created_at - at).total_seconds())
+            if dt <= window_seconds and (best_dt is None or dt < best_dt):
+                best, best_dt = a, dt
+        if best is None:
+            return None
+        return best.title or (best.path or "").rsplit("/", 1)[-1] or "未命名交付物"
+    except Exception:  # noqa: BLE001 引用失败仅降级为无引用
+        return None
+
+
 async def build_history(
     session: AsyncSession, session_id: uuid.UUID
 ) -> list[dict]:
@@ -187,6 +216,15 @@ async def build_history(
         clean_txt = re.sub(r"</?think>", "", clean_txt).strip()
         if not clean_txt:
             continue
+        # 设计 024 L2:巨幅 assistant 产物投影瘦身——只改给模型的副本,
+        # DB blocks 原文不动(前端历史/导出/摘要不受影响);有交付物登记则附引用
+        if m.role == MessageRole.assistant and len(clean_txt) > settings.history_message_max_chars > 0:
+            from agentplatform.core.agent.payload_compact import compact_history_text
+
+            clean_txt = compact_history_text(clean_txt, max_chars=settings.history_message_max_chars)
+            ref = await _nearest_artifact_ref(session, session_id, m.created_at)
+            if ref:
+                clean_txt += f"\n〔完整内容已作为交付物保存:{ref}〕"
         history.append({"role": m.role.value, "content": clean_txt})
     # 打磨:超长历史截断(最近 30 条),最早位置注入省略说明——避免 token 爆炸;
     # 完整的摘要压缩(早期轮次 LLM 摘要)留后续按需启用

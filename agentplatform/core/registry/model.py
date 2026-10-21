@@ -54,3 +54,6 @@ class SkillTool(Base):
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
     # 使用计数(M26/需求 015):loop 执行层原子自增,热度榜单数据源;存量从 0 起算
     use_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    # 结果语义说明(设计 024 §7):压缩信封头行追加,帮模型理解截断内容的结构与
+    # 补救方式;插件 plugin.yaml 可选声明,平台内置工具走 payload_compact 静态映射
+    result_digest: Mapped[str | None] = mapped_column(Text, nullable=True)

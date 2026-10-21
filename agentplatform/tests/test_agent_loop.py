@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from agentplatform.core.agent.bridge import bridge
 from agentplatform.core.agent.errors import AgentLoopError
-from agentplatform.core.agent.loop import run_agent, stream_agent
+from agentplatform.core.agent.loop import MAX_ITERATIONS, run_agent, stream_agent
 from agentplatform.core.llm.client import StreamEvent, ToolCall
 from agentplatform.core.registry.model import SkillToolKind as K
 from agentplatform.core.registry.model import SkillToolSource as S
@@ -415,6 +415,36 @@ class TestToolLimitExhaustion:
         assert result.text == "这是最终结论"  # 正常路径不受影响
 
 
+class TestFinalRoundNudge:
+    """20261020 工单 20261020-1418-b7da6b(offline-fintech-expert):轮次耗尽前
+    注入强截断提示,要求模型放弃继续调用工具、立即基于已有结果产出终答,
+    避免已算出的真实数据落入无正文兜底。"""
+
+    async def test_last_round_injects_final_notice(self, session: AsyncSession) -> None:
+        await _register_echo(session)
+        fake = FakeClient([
+            [_call("tool:echo", '{"text": "a"}'), StreamEvent(type="done", message_id="m1", finish_reason="tool_calls")],
+            [_text("最终结论"), StreamEvent(type="done", message_id="m2")],
+        ])
+        await run_agent(session, fake, resource_ids=["tool:echo"], user_message="查资料", max_iterations=2)
+        last_msgs = fake.calls[-1][0]
+        assert any("最后一轮" in (m.get("content") or "") for m in last_msgs)
+
+    async def test_non_final_round_no_notice(self, session: AsyncSession) -> None:
+        await _register_echo(session)
+        fake = FakeClient([
+            [_call("tool:echo", '{"text": "a"}'), StreamEvent(type="done", message_id="m1", finish_reason="tool_calls")],
+            [_text("最终结论"), StreamEvent(type="done", message_id="m2")],
+        ])
+        await run_agent(session, fake, resource_ids=["tool:echo"], user_message="查资料", max_iterations=2)
+        first_msgs = fake.calls[0][0]
+        assert all("最后一轮" not in (m.get("content") or "") for m in first_msgs)
+
+    async def test_default_max_iterations_raised(self) -> None:
+        # 6 → 10:复杂工具链 + 多 output_block 场景的轮次余量
+        assert MAX_ITERATIONS == 10
+
+
 class TestEmptyRoundGuard:
     """20261017 旅程 12 实证:模型偶发完全空响应,此前照常落库空消息。
     空轮原样重问一轮;连续两次才报错(走既有错误通道)。"""
@@ -431,3 +461,48 @@ class TestEmptyRoundGuard:
         fake = FakeClient([[], []])
         with pytest.raises(AgentLoopError, match="连续返回空响应"):
             await run_agent(session, fake, resource_ids=[], user_message="问", max_iterations=2)
+
+
+class TestAutoContinue:
+    """截断自动续写(设计 025/hub 20261021-1043):finish_reason=length 且有额度时
+    半截答案回填 + 续写指令再跑一轮,对前端是连续 delta 流。"""
+
+    async def test_truncated_round_continues_when_enabled(self, session: AsyncSession) -> None:
+        fake = FakeClient(
+            [
+                [_text("第一段"), StreamEvent(type="done", message_id="m1", finish_reason="length")],
+                [_text("第二段"), StreamEvent(type="done", message_id="m2")],
+            ]
+        )
+        result = await run_agent(
+            session, fake, resource_ids=[], user_message="长文", auto_continue_rounds=1
+        )
+        # 级联拼接:两段正文都进入终答
+        assert "第一段" in result.text
+        assert "第二段" in result.text
+        # 第二次调用:半截答案已回填为 assistant,末尾是续写指令
+        msgs = fake.calls[1][0]
+        assert msgs[-1]["role"] == "user"
+        assert "从中断处继续" in msgs[-1]["content"]
+        assert msgs[-2]["role"] == "assistant"
+
+    async def test_disabled_stops_at_truncation(self, session: AsyncSession) -> None:
+        fake = FakeClient(
+            [[_text("第一段"), StreamEvent(type="done", message_id="m1", finish_reason="length")]],
+        )
+        result = await run_agent(session, fake, resource_ids=[], user_message="长文")
+        assert len(fake.calls) == 1  # 默认关闭:截断即停,不追加续写轮
+        assert "第一段" in result.text
+
+    async def test_rounds_exhaustion_no_infinite_loop(self, session: AsyncSession) -> None:
+        fake = FakeClient(
+            [
+                [_text(f"段{i}"), StreamEvent(type="done", message_id=f"m{i}", finish_reason="length")]
+                for i in range(4)
+            ]
+        )
+        result = await run_agent(
+            session, fake, resource_ids=[], user_message="长文", auto_continue_rounds=2
+        )
+        assert len(fake.calls) == 3  # 1 + 2 次续写,额度耗尽即停
+        assert result.text.count("段") == 3

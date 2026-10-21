@@ -357,6 +357,7 @@ async def _execute_run(task_id: uuid.UUID, run_id: uuid.UUID) -> None:
                 plugin_manifest=manifest,
                 plugin_mounted_kb_ids=plugin_mounted,
                 session_user_id=str(task.user_id),
+                plugin_name=plugin.name if plugin else None,  # 设计 026:助手专属库
             )
             if allowed_kb_ids and KB_SEARCH_TOOL_ID not in resource_ids:
                 resource_ids = [*resource_ids, KB_SEARCH_TOOL_ID]

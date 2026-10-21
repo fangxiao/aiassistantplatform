@@ -156,6 +156,7 @@ async def _register_resource(
         impl_path=impl_path,
         description=res.description,
         owner_id=manifest.name,  # 资源归属插件,便于卸载时按 owner 清理
+        result_digest=res.result_digest,
     )
 
 

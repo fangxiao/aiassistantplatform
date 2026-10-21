@@ -38,6 +38,17 @@ class KbVisibility(str, Enum):
     public = "public"
 
 
+class KbOwnerKind(str, Enum):
+    """库归属(设计 026/ADR 0014):user=用户(uuid str);plugin=插件(name,重部署稳定)。
+
+    plugin 库 visibility 恒 private,可读性由归属规则推导(授权链第 5 来源);
+    owner_id 语义随 owner_kind 分叉,比较必须先看 owner_kind,严禁裸比较。
+    """
+
+    user = "user"
+    plugin = "plugin"
+
+
 class KbDocumentStatus(str, Enum):
     """文档处理状态机(设计 008 §6)。"""
 
@@ -86,6 +97,18 @@ class KnowledgeBase(Base):
     # 20261015:个人库"随对话自动挂载"标记——owner 的所有会话经授权链自动并入;
     # partial unique index 保证每用户至多一个默认库(全局生效,可关)
     personal_default: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    # 归属判别(设计 026/ADR 0014):plugin 库 owner_id 存插件 name(全局唯一且
+    # 重部署原地覆盖 → 专属库自动重新认领;卸载不删库)
+    owner_kind: Mapped[KbOwnerKind] = mapped_column(
+        SAEnum(KbOwnerKind, name="kb_owner_kind"),
+        nullable=False,
+        default=KbOwnerKind.user,
+        server_default="user",
+    )
+    # 官方标记(设计 026):仅 admin 可设、仅 public 库可标,与 M35 官方插件标识同构
+    is_official: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false"
+    )
     doc_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     chunk_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     size_bytes: Mapped[int] = mapped_column(Integer, nullable=False, default=0)

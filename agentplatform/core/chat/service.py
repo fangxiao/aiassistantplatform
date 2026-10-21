@@ -113,7 +113,8 @@ async def agent_stream_for_session(
     if sess is None:
         raise ChatError("会话不存在")
     # 打磨⑥:单文档即问——拉取文档正文(pdf 解析/md·txt 直读),注入 prompt
-    doc_context = await _load_doc_context(docs) if docs else ""
+    # hub 20261021-1736:会话级附件常驻(当轮 + 历史轮 file 块回溯)
+    doc_context = await _load_session_doc_context(session, session_id, docs)
     if save_input:
         await save_user_message(
             session, session_id, user_message, images=images, docs=docs
@@ -123,8 +124,25 @@ async def agent_stream_for_session(
     manifest = (plugin.manifest or {}) if plugin else None
     # 模型优先级(T18.19):会话覆盖 > 助手声明 > 平台默认(auto)
     model = sess.model_override or (manifest or {}).get("model")
+    # 截断自动续写轮数(设计 025):助手声明 > 平台默认,统一受 cap 钳制
+    from agentplatform.config import settings as _ac_settings
+
+    _declared = (manifest or {}).get("auto_continue_max_rounds")
+    auto_continue_rounds = min(
+        _declared
+        if isinstance(_declared, int) and _declared >= 0
+        else _ac_settings.agent_auto_continue_max_rounds,
+        _ac_settings.agent_auto_continue_rounds_cap,
+    )
     # 多模态路由(设计 012):含图消息切换到多模态模型——不支持视觉的模型传图直接报错
     if images:
+        from agentplatform.config import settings as _settings
+
+        if _settings.multimodal_model:
+            model = _settings.multimodal_model
+    elif docs and any("pdf" in str(u).lower() for u in docs):
+        # M44/设计 027:PDF 会话可能经 doc_view 看图,预先切多模态端点
+        # (loop 中途无法换端点;无图模型收到 image_url 会直接报错)
         from agentplatform.config import settings as _settings
 
         if _settings.multimodal_model:
@@ -141,6 +159,7 @@ async def agent_stream_for_session(
         plugin_manifest=manifest,
         plugin_mounted_kb_ids=plugin_mounted,
         session_user_id=str(sess.user_id) if sess.user_id else None,
+        plugin_name=plugin.name if plugin else None,  # 设计 026:助手专属库归属即挂载
     )
     # 挂载了知识库则下发显式检索工具(builtin tool:kb_search,设计 008 §4.1)
     if allowed_kb_ids and KB_SEARCH_TOOL_ID not in resource_ids:
@@ -163,6 +182,13 @@ async def agent_stream_for_session(
         resource_ids = [*resource_ids, NOTIFY_TOOL_ID]
     if HTTP_ACTION_TOOL_ID not in resource_ids:
         resource_ids = [*resource_ids, HTTP_ACTION_TOOL_ID]
+    # M44/设计 027:会话带 PDF 时下发 doc_view(页图按需渲染;无 PDF 会话不下发,
+    # 避免无关注册面)
+    if docs and any("pdf" in str(u).lower() for u in docs):
+        from agentplatform.core.agent.doc_view import DOC_VIEW_TOOL_ID
+
+        if DOC_VIEW_TOOL_ID not in resource_ids:
+            resource_ids = [*resource_ids, DOC_VIEW_TOOL_ID]
 
     # 用户长期记忆注入(M15 P1):有记忆才传,助手"记得"用户
     from agentplatform.core.memory import service as memory_service
@@ -192,6 +218,7 @@ async def agent_stream_for_session(
         resource_ids=resource_ids,
         user_message=effective_message,
         history=prior,
+        auto_continue_rounds=auto_continue_rounds,
         owner_id=str(sess.user_id) if sess.user_id else None,
         plugin_desc=(plugin.manifest or {}).get("description") if plugin else None,
         display_name=(plugin.manifest or {}).get("display_name") if plugin else None,
@@ -205,6 +232,109 @@ async def agent_stream_for_session(
 
 
 _MAX_DOC_CONTEXT_CHARS = 30000  # 即问文档截断;更大请引导用户入知识库
+
+
+def _collect_session_doc_urls(messages, current_docs: list[str] | None) -> list[str]:
+    """会话文档 URL 汇总(hub 20261021-1736 附件失忆修复):当轮优先 + 历史轮 file 块回溯。
+
+    纯函数便于单测;去重保序(最近优先)——_load_doc_context 内部取前 2 份,
+    当轮 docs 置前意味着新上传优先占位。
+    """
+    urls: list[str] = [u for u in (current_docs or []) if u]
+    for m in reversed(messages):
+        if getattr(m, "role", None) is None or m.role.value != "user":
+            continue
+        for b in m.blocks or []:
+            if isinstance(b, dict) and b.get("type") == "file":
+                u = (b.get("data") or {}).get("url")
+                if isinstance(u, str) and u and u not in urls:
+                    urls.append(u)
+    return urls
+
+
+async def _load_session_doc_context(
+    db, session_id, current_docs: list[str] | None
+) -> str:
+    """会话级文档上下文(hub 20261021-1736 + 当晚修正):附件不失忆,但只注入一次全文。
+
+    - 当轮 docs:全文注入(既有 _load_doc_context 行为,含截断);
+    - 历史轮附件:仅注入「文档头 + 500 字摘要 + doc_view 提示」——上传轮的完整
+      分析已随 assistant 消息进入历史,后续轮重复注入全文只会把 prompt 撑到
+      25K+ token,网关 TTFT 分钟级甚至挂起(20261021 晚实测)。
+    """
+    from agentplatform.core.message.service import list_messages
+
+    try:
+        msgs = await list_messages(db, session_id)
+    except Exception:  # noqa: BLE001 历史回溯失败退回仅当轮(不阻塞对话)
+        msgs = []
+    current = [u for u in (current_docs or []) if u]
+    parts: list[str] = []
+    if current:
+        full = await _load_doc_context(current)
+        if full:
+            parts.append(full)
+    for url in _collect_session_doc_urls(msgs, None):
+        if url in current:
+            continue
+        digest = _load_doc_digest(url)
+        if digest:
+            parts.append(digest)
+    return "\n\n".join(parts)
+
+
+_DOC_TEXT_CACHE: dict[str, tuple[float, str]] = {}  # path → (mtime_ns, 解析文本)
+_DOC_DIGEST_CHARS = 500
+
+
+def _parse_doc_text_cached(local) -> str:
+    """文档解析缓存(path+mtime 键):同文件跨轮不重复解析(pypdf/pipeline 均不便宜)。"""
+    from agentplatform.core.kb.pipeline import parse_document
+
+    key = str(local)
+    mtime = local.stat().st_mtime_ns
+    hit = _DOC_TEXT_CACHE.get(key)
+    if hit and hit[0] == mtime:
+        return hit[1]
+    suffix = local.suffix.lower()
+    mime = (
+        "application/pdf" if suffix == ".pdf"
+        else "application/vnd.openxmlformats-officedocument.wordprocessingml.document" if suffix == ".docx"
+        else "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" if suffix == ".xlsx"
+        else "text/markdown" if suffix in (".md", ".markdown")
+        else "text/plain"
+    )
+    try:
+        text = (parse_document(mime, local) or "").strip()
+    except Exception:  # noqa: BLE001 解析失败按空文本缓存(命中语义:不再反复试)
+        text = ""
+    if len(_DOC_TEXT_CACHE) > 16:  # 粗 LRU:超量清空(会话文档数有限,足够)
+        _DOC_TEXT_CACHE.clear()
+    _DOC_TEXT_CACHE[key] = (mtime, text)
+    return text
+
+
+def _load_doc_digest(url: str) -> str:
+    """历史附件摘要:文档头 + 前 500 字 + doc_view 提示(全文在上传轮已提供)。"""
+    from pathlib import Path
+    from urllib.parse import parse_qs, urlparse
+
+    from agentplatform.core.agent.doc_view import tool_hint
+
+    try:
+        q = parse_qs(urlparse(url).query).get("path", [""])
+        local = Path(q[0]) if q and q[0] else None
+        if local is None or not local.exists() or not local.is_file():
+            return ""
+        text = _parse_doc_text_cached(local)
+        head = text[:_DOC_DIGEST_CHARS] + ("…" if len(text) > _DOC_DIGEST_CHARS else "")
+        hint = tool_hint(url)
+        return (
+            f"【文档 {local.name}(历史附件,全文已于上传轮提供,上文助手分析可引用)】\n"
+            f"{head}{chr(10) + hint if hint else ''}"
+        )
+    except Exception:  # noqa: BLE001 摘要失败静默(不阻塞对话)
+        return ""
 
 
 def _inline_image(url: str) -> str:
@@ -259,7 +389,13 @@ async def _load_doc_context(docs: list[str] | None) -> str:
             text = parse_document(mime, local)
             if text and text.strip():
                 name = local.name
-                parts.append(f"【文档 {name}】\n{text.strip()[:_MAX_DOC_CONTEXT_CHARS]}")
+                # M44/设计 027:PDF 附页图查看提示(仅 PDF,懒加载引导)
+                hint = ""
+                if suffix == ".pdf":
+                    from agentplatform.core.agent.doc_view import tool_hint
+
+                    hint = "\n" + tool_hint(url)
+                parts.append(f"【文档 {name}】\n{text.strip()[:_MAX_DOC_CONTEXT_CHARS]}{hint}")
         except Exception:  # noqa: BLE001  单文档失败跳过,不阻塞对话
             continue
     return "\n\n".join(parts)

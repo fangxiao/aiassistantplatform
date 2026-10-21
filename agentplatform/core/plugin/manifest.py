@@ -18,6 +18,9 @@ class ResourceDef(BaseModel):
     description: str | None = None
     guidance: list[str] = []  # M39:白牌页引导语(插件方提供,空=平台通用引导)
     schema_: dict | None = Field(default=None, alias="schema")  # JSON 键为 schema
+    # 结果语义说明(设计 024 §7):可选,中文一行——说明结果结构与补救方式,
+    # 工具结果被压缩时进信封头行;不声明则走通用头行
+    result_digest: str | None = None
     # T18.3 编排保障:skill 的"交付必经步骤"声明(如 [tool:image_gen]);
     # 声明后平台在终答前校验 tool trace,缺失自动注入提示补调一次(有界)
     required_tools: list[str] = []
@@ -48,6 +51,8 @@ class PluginManifest(BaseModel):
     guidance: list[str] = []  # M39:白牌页引导语(插件方提供,空=平台通用引导)
     author: str | None = None
     model: str | None = None
+    # 截断自动续写轮数(设计 025):None=继承平台默认(默认关);受全局 cap 钳制
+    auto_continue_max_rounds: int | None = None
     depends_on: list[str] = []
     # 20261015 方案 A 轻量版:推荐订阅(前端渲染订阅按钮 → 物化用户级任务)
     recommended_schedule: RecommendedSchedule | None = None

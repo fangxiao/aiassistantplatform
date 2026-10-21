@@ -13,6 +13,7 @@ interface MessageListProps {
   onSaveToKb?: (content: string) => void;
   onRegenerate?: () => void;
   onResume?: (message: ChatMessage) => void;
+  onContinue?: (message: ChatMessage) => void;
 }
 
 export default function MessageList({
@@ -22,6 +23,7 @@ export default function MessageList({
   onSaveToKb,
   onRegenerate,
   onResume,
+  onContinue,
 }: MessageListProps) {
   const bottomRef = useRef<HTMLDivElement>(null);
 
@@ -50,6 +52,7 @@ export default function MessageList({
             index === messages.length - 1 && m.role === "assistant" ? onRegenerate : undefined
           }
           onResume={m.resumable && onResume ? () => onResume(m) : undefined}
+          onContinue={m.truncated && onContinue ? () => onContinue(m) : undefined}
         />
       ))}
       <div ref={bottomRef} />

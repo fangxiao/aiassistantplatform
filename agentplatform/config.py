@@ -43,6 +43,21 @@ class Settings(BaseSettings):
     # 单次补全输出预算(含推理模型的 reasoning token——GLM-5 系 thinking 计入同账,
     # 多步编排下 8192 曾致最终答复被截断;20260928-1027 起可配,默认 16384)
     llm_max_tokens: int = 16384
+    # 工具载荷卸载(设计 024/ADR 0012):0 = 关闭对应压缩
+    agent_tool_result_max_chars: int = 6000  # L1 单条工具结果压缩阈值
+    agent_tool_aging_start_round: int = 5  # L1.5 轮次老化起始轮(保留最近 2 轮)
+    history_message_max_chars: int = 8000  # L2 跨轮历史单条瘦身阈值
+    # 截断自动续写(设计 025/hub 20261021-1043):全局默认 0=关;
+    # plugin.yaml 声明 auto_continue_max_rounds 覆盖默认,并受 cap 钳制
+    agent_auto_continue_max_rounds: int = 0
+    agent_auto_continue_rounds_cap: int = 3
+    # 启动自动迁移(hub 20261021-1131 事故根治):lifespan 内 alembic upgrade head,
+    # 失败即中止启动(schema 错配的服务比不服务更糟);极端情况可 env 关闭
+    db_migrate_on_startup: bool = True
+    # 助手专属库文档配额(设计 026 §2-1:运行时可自写,配额防膨胀)
+    kb_plugin_max_docs: int = 1000
+    # doc_view 单次渲染页数上限(设计 027:懒加载,只为被追问的页付费)
+    doc_view_max_pages: int = 3
     # 20261017:调度器开关——本地开发机必须关闭,否则与云端生产调度器
     # 双执行同一批用户任务(重复运行/重复推送/竞态写状态,20261017 凌晨实证)
     scheduler_enabled: bool = True

@@ -38,6 +38,26 @@ async def _ttl_reaper() -> None:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     reaper = asyncio.create_task(_ttl_reaper())
+    # 启动自动迁移(hub 20261021-1131 事故根治):M42 合入带新列但部署未执行
+    # alembic upgrade,代码与表结构脱节 → UndefinedColumnError 全站瘫痪。
+    # 放在一切 DB 操作之前;失败中止启动(lifespan 未完成则 uvicorn 不接请求,
+    # 天然零错配窗口)。可用 DB_MIGRATE_ON_STARTUP=false 关闭。
+    from pathlib import Path as _Path
+
+    from agentplatform.config import settings as _mig_cfg
+
+    if _mig_cfg.db_migrate_on_startup:
+        from alembic import command as _alembic_command
+        from alembic.config import Config as _AlembicConfig
+
+        _root = _Path(__file__).resolve().parent.parent
+        _cfg = _AlembicConfig(str(_root / "alembic.ini"))
+        _cfg.set_main_option("script_location", str(_root / "migrations"))
+        # env.py 内部 asyncio.run(async 迁移)与 lifespan 的运行中事件循环冲突
+        # (hub 20261021-1304:RuntimeError 容器启动崩溃)——丢独立线程执行,
+        # 线程内无运行 loop,asyncio.run 合法
+        await asyncio.to_thread(_alembic_command.upgrade, _cfg, "head")
+        logger.info("数据库迁移已就绪(alembic head)")
     # M12:内置资源幂等补种(含 tool:kb_search,web 链路注册表可用)+ 知识库 worker
     from agentplatform.core.db.engine import SessionLocal as _DbSession
     from agentplatform.core.kb import pipeline as kb_pipeline
@@ -107,8 +127,11 @@ async def lifespan(app: FastAPI):
     feishu_channel.start()
     yield
     await feishu_channel.stop()
-    await task_scheduler.stop()
-    await connector_scheduler.stop()
+    # 20261020 夜间日志实证:关闭路径未跟随 SCHEDULER_ENABLED 守卫——调度器未启动
+    # (本地=false)时 stop() 引用未定义变量,UnboundLocalError 打崩 Application shutdown
+    if _settings.scheduler_enabled:
+        await task_scheduler.stop()
+        await connector_scheduler.stop()
     await kb_pipeline.stop_worker()
     reaper.cancel()
 

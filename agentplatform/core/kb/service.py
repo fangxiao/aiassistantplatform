@@ -19,6 +19,7 @@ from agentplatform.core.kb.model import (
     KbDocument,
     KbDocumentStatus,
     KbMember,
+    KbOwnerKind,
     KbVisibility,
     KnowledgeBase,
 )
@@ -45,7 +46,28 @@ def kb_storage_dir(kb_id: uuid.UUID, doc_id: uuid.UUID) -> Path:
 
 
 def is_owner(kb: KnowledgeBase, user_id: str | None) -> bool:
-    return user_id is not None and str(kb.owner_id) == str(user_id)
+    """用户是否库 owner(owner_kind=user;ADR 0014:owner_id 语义随归属分叉,严禁裸比较)。"""
+    return (
+        user_id is not None
+        and kb.owner_kind == KbOwnerKind.user
+        and str(kb.owner_id) == str(user_id)
+    )
+
+
+async def is_plugin_kb_author(db: AsyncSession, kb: KnowledgeBase, user: User | None) -> bool:
+    """插件库作者判定(设计 026):插件 owner 本人或 admin。
+
+    库 owner_id 存插件 name;作者以 plugins.owner_id 为准——插件转让/换 owner 后,
+    库随插件行即时换主,无需迁移。
+    """
+    if kb.owner_kind != KbOwnerKind.plugin or user is None:
+        return False
+    if user.role == UserRole.admin:
+        return True
+    from agentplatform.core.plugin.model import Plugin
+
+    row = await db.scalar(select(Plugin).where(Plugin.name == kb.owner_id))
+    return row is not None and str(row.owner_id) == str(user.id)
 
 
 async def member_role(db: AsyncSession, kb_id: uuid.UUID, user_id: str | None) -> str | None:
@@ -68,8 +90,19 @@ async def is_member(db: AsyncSession, kb_id: uuid.UUID, user_id: str | None) -> 
     return row is not None
 
 
-async def can_read(db: AsyncSession, kb: KnowledgeBase, user_id: str | None) -> bool:
-    """读权限:public 全员;shared owner+成员;private 仅 owner(需求 005 §F6 / 008 §12.2)。"""
+async def can_read(
+    db: AsyncSession,
+    kb: KnowledgeBase,
+    user_id: str | None,
+    user: User | None = None,
+) -> bool:
+    """读权限:public 全员;shared owner+成员;private 仅 owner(需求 005 §F6 / 008 §12.2)。
+
+    设计 026:plugin 库仅作者/admin 经管理面可见——会话检索不走本函数,
+    走授权链第 5 来源(owner_kind=plugin ∧ owner_id=当前插件名)。
+    """
+    if kb.owner_kind == KbOwnerKind.plugin:
+        return await is_plugin_kb_author(db, kb, user)
     if kb.visibility == KbVisibility.public:
         return kb.status == "active"
     if kb.visibility == KbVisibility.shared:
@@ -78,7 +111,12 @@ async def can_read(db: AsyncSession, kb: KnowledgeBase, user_id: str | None) -> 
 
 
 async def can_write(db: AsyncSession, kb: KnowledgeBase, user: User) -> bool:
-    """写权限(文档增删):private 仅 owner;shared owner+成员;public 仅 developer(008 §12.2)。"""
+    """写权限(文档增删):private 仅 owner;shared owner+成员;public 仅 developer(008 §12.2)。
+
+    设计 026:plugin 库=插件作者/admin(运行时助手自写走本语义,经配额钳制)。
+    """
+    if kb.owner_kind == KbOwnerKind.plugin:
+        return await is_plugin_kb_author(db, kb, user)
     if kb.visibility == KbVisibility.private:
         return is_owner(kb, str(user.id))
     if kb.visibility == KbVisibility.shared:
@@ -90,10 +128,20 @@ async def can_write(db: AsyncSession, kb: KnowledgeBase, user: User) -> bool:
 
 
 def can_manage(kb: KnowledgeBase, user: User) -> bool:
-    """管理权限(改名/成员管理/删库):private/shared 仅 owner;public developer(§12.2)。"""
+    """管理权限(改名/成员管理/删库):private/shared 仅 owner;public developer(§12.2)。
+
+    plugin 库的管理判定需查插件作者,走 async can_manage_kb(设计 026)。
+    """
     if kb.visibility == KbVisibility.public:
         return user.role == UserRole.developer
     return is_owner(kb, str(user.id))
+
+
+async def can_manage_kb(db: AsyncSession, kb: KnowledgeBase, user: User) -> bool:
+    """管理权限(含 plugin 库,设计 026):作者/admin 可改名删除。"""
+    if kb.owner_kind == KbOwnerKind.plugin:
+        return await is_plugin_kb_author(db, kb, user)
+    return can_manage(kb, user)
 
 
 async def create_kb(
@@ -105,18 +153,39 @@ async def create_kb(
     visibility: KbVisibility = KbVisibility.private,
     description: str | None = None,
     context_pack: bool = False,
+    owner_kind: KbOwnerKind = KbOwnerKind.user,
+    plugin_name: str | None = None,
 ) -> KnowledgeBase:
     """新建库;slug 唯一且格式受限(public 要求 developer 角色)。
 
     context_pack(M27/需求 016):建为 shared + is_context_pack,并预置四分区
     模板文档(术语表/业务规范/决策记录/常用联系人)——组织上下文包。
+    设计 026:owner_kind=plugin 时仅插件作者/admin 可建,visibility 强制 private,
+    owner_id 存插件 name(重部署稳定,专属库自动重新认领)。
     """
     if not SLUG_RE.match(slug):
         raise KbError(f"slug 不合法(小写字母开头,字母/数字/下划线,2-64 位): {slug!r}")
-    if visibility == KbVisibility.public and owner.role != UserRole.developer:
-        raise KbError("仅 developer 角色可创建公共知识库")
-    if context_pack:
-        visibility = KbVisibility.shared
+    if context_pack and owner_kind == KbOwnerKind.plugin:
+        raise KbError("组织上下文包不支持助手专属库")
+    if owner_kind == KbOwnerKind.plugin:
+        if not plugin_name:
+            raise KbError("助手专属库必须指定归属插件(plugin_name)")
+        if owner.role != UserRole.admin:
+            from agentplatform.core.plugin.model import Plugin
+
+            prow = await db.scalar(select(Plugin).where(Plugin.name == plugin_name))
+            if prow is None:
+                raise KbError(f"插件不存在: {plugin_name!r}")
+            if str(prow.owner_id) != str(owner.id):
+                raise KbError("仅插件作者可创建助手专属库")
+        visibility = KbVisibility.private
+        owner_id = plugin_name
+    else:
+        if visibility == KbVisibility.public and owner.role != UserRole.developer:
+            raise KbError("仅 developer 角色可创建公共知识库")
+        if context_pack:
+            visibility = KbVisibility.shared
+        owner_id = str(owner.id)
     existing = await db.scalar(select(KnowledgeBase).where(KnowledgeBase.slug == slug))
     if existing is not None:
         raise KbError(f"slug 已存在: {slug!r}")
@@ -124,9 +193,10 @@ async def create_kb(
         name=name,
         slug=slug,
         visibility=visibility,
-        owner_id=str(owner.id),
+        owner_id=owner_id,
         description=description,
         is_context_pack=context_pack,
+        owner_kind=owner_kind,
     )
     db.add(kb)
     await db.flush()
@@ -196,9 +266,13 @@ async def get_public_kb(
 
 
 async def list_visible_kbs(db: AsyncSession, user_id: str) -> list[KnowledgeBase]:
-    """当前用户可见库:public(active)+ 自己的 private + 自己为 owner/成员的 shared(008 §12.2)。"""
+    """当前用户可见库:public(active)+ 自己的 private + 自己为 owner/成员的 shared
+    (008 §12.2)+ 自己名下插件的专属库(设计 026:作者可见可管,非作者不可见)。"""
     # 注意:不能用 ORM 实体 select 的 union——union 后 scalars() 只取首列(仅 id)。
     member_kb_ids = select(KbMember.kb_id).where(KbMember.user_id == str(user_id))
+    from agentplatform.core.plugin.model import Plugin
+
+    owned_plugin_names = select(Plugin.name).where(Plugin.owner_id == str(user_id))
     rows = await db.scalars(
         select(KnowledgeBase)
         .where(
@@ -208,19 +282,26 @@ async def list_visible_kbs(db: AsyncSession, user_id: str) -> list[KnowledgeBase
                     KnowledgeBase.status == "active",
                 ),
                 and_(
+                    KnowledgeBase.owner_kind == KbOwnerKind.user,
                     KnowledgeBase.visibility == KbVisibility.private,
                     KnowledgeBase.owner_id == str(user_id),
                 ),
                 and_(
+                    KnowledgeBase.owner_kind == KbOwnerKind.user,
                     KnowledgeBase.visibility == KbVisibility.shared,
                     or_(
                         KnowledgeBase.owner_id == str(user_id),
                         KnowledgeBase.id.in_(member_kb_ids),
                     ),
                 ),
+                and_(
+                    KnowledgeBase.owner_kind == KbOwnerKind.plugin,
+                    KnowledgeBase.owner_id.in_(owned_plugin_names),
+                ),
             )
         )
-        .order_by(KnowledgeBase.updated_at.desc())
+        # 设计 026:官方库置顶
+        .order_by(KnowledgeBase.is_official.desc(), KnowledgeBase.updated_at.desc())
     )
     return list(rows)
 
@@ -229,8 +310,11 @@ async def update_kb(
     db: AsyncSession, kb: KnowledgeBase, user: User, *, name: str | None = None,
     description: str | None = None,
 ) -> KnowledgeBase:
-    """改名/描述;管理权限校验(§12.2:管理操作 private/shared 仅 owner)。"""
-    if not can_manage(kb, user):
+    """改名/描述;管理权限校验(§12.2:管理操作 private/shared 仅 owner)。
+
+    设计 026:plugin 库走 can_manage_kb(插件作者/admin)。
+    """
+    if not await can_manage_kb(db, kb, user):
         raise KbError("无权修改该知识库")
     if name is not None:
         kb.name = name
@@ -242,7 +326,7 @@ async def update_kb(
 
 async def delete_kb(db: AsyncSession, kb: KnowledgeBase, user: User) -> None:
     """删除库(级联软删文档与物理删片段;public 下架优先走 publish/status)。"""
-    if not can_manage(kb, user):
+    if not await can_manage_kb(db, kb, user):
         raise KbError("无权删除该知识库")
     await db.execute(delete(KbChunk).where(KbChunk.kb_id == kb.id))
     await db.execute(delete(KbDocument).where(KbDocument.kb_id == kb.id))
@@ -328,7 +412,12 @@ async def _create_document(
     source_session_id: str | None = None,
     source_message_id: str | None = None,
 ) -> KbDocument:
-    """共用落库链(设计 008 §3.3/§11.2):can_write → 大小 → 数量 → hash 去重 → 落盘。"""
+    """共用落库链(设计 008 §3.3/§11.2):can_write → 大小 → 数量 → hash 去重 → 落盘。
+
+    设计 026 §2-1:助手专属库配额前置钳制(运行时可自写,防膨胀)。
+    """
+    if kb.owner_kind == KbOwnerKind.plugin and kb.doc_count >= settings.kb_plugin_max_docs:
+        raise KbError(f"助手专属库文档配额已满({settings.kb_plugin_max_docs}),请清理旧文档")
     if not await can_write(db, kb, user):
         raise KbError("无权向该知识库写入文档")
     max_bytes = settings.kb_max_document_mb * 1024 * 1024

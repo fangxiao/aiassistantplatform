@@ -60,12 +60,14 @@ export function regenerateLast(
   return streamSse(`/chat/sessions/${sid}/regenerate`, {}, signal);
 }
 
-// 交互回填(表单提交/确认)后自动续跑:以【表单提交】/【交互确认】回填消息触发 agent
+// 续跑触发器:默认交互回填续跑;reason="truncated" 为 max_tokens 截断续写
+// (hub 20261021-1043):从截断处接着写,产物原地并入该条消息
 export function continueChat(
   sid: string,
   signal?: AbortSignal,
+  reason?: "truncated",
 ): AsyncGenerator<SseEvent> {
-  return streamSse(`/chat/sessions/${sid}/continue`, {}, signal);
+  return streamSse(`/chat/sessions/${sid}/continue`, reason ? { reason } : {}, signal);
 }
 
 // 断点续跑(设计 016 §2 / ADR 0009):从中断草稿处继续,产物原地并入该条消息

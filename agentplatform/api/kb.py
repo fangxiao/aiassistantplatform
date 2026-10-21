@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from agentplatform.core.auth.dependencies import get_current_user, is_developer
+from agentplatform.core.auth.dependencies import get_current_user, is_developer, require_admin
 from agentplatform.core.auth.model import User, UserRole
 from agentplatform.core.db.session import get_session
 from agentplatform.core.kb import pipeline as kb_pipeline
@@ -39,6 +39,13 @@ class KbCreate(BaseModel):
     visibility: KbVisibility = KbVisibility.private
     description: str | None = None
     context_pack: bool = False  # M27:组织上下文包(强制 shared + 四分区预置)
+    # 设计 026:助手专属库(developer 且为插件作者可选;强制 private)
+    owner_kind: str = "user"
+    plugin_name: str | None = None
+
+
+class KbOfficialIn(BaseModel):
+    on: bool
 
 
 class KbUpdate(BaseModel):
@@ -58,6 +65,8 @@ class KbOut(BaseModel):
     status: str
     doc_count: int
     chunk_count: int
+    owner_kind: str = "user"  # 设计 026:user | plugin(助手专属库)
+    is_official: bool = False  # 设计 026:官方库标记(仅 admin 可设)
     size_bytes: int
     can_write: bool = False  # 服务端计算(设计 008 §11.2),前端渲染收藏目标
     can_manage: bool = False  # 服务端计算(§12.2),数据源/成员等管理入口渲染用
@@ -188,11 +197,34 @@ async def _get_visible_kb(
     kb_id: uuid.UUID, db: AsyncSession, user: User
 ) -> KnowledgeBase:
     kb = await kb_service.get_kb(db, kb_id)
-    if kb is None or not await kb_service.can_read(db, kb, str(user.id)):
+    # 设计 026:plugin 库仅作者/admin 可见(会话检索走授权链,不走本门)
+    if kb is None or not await kb_service.can_read(db, kb, str(user.id), user=user):
         raise HTTPException(
             status_code=404, detail={"code": "not_found", "message": "知识库不存在"}
         )
     return kb
+
+
+@router.post("/kbs/{kb_id}/official", response_model=KbOut)
+async def set_kb_official(
+    kb_id: uuid.UUID,
+    payload: KbOfficialIn,
+    db: AsyncSession = Depends(get_session),
+    user: User = Depends(require_admin),
+) -> KbOut:
+    """官方库标记(设计 026):仅 admin;仅 public 店可标(与 M35 官方插件标识同构)。"""
+    kb = await kb_service.get_kb(db, kb_id)
+    if kb is None:
+        raise HTTPException(
+            status_code=404, detail={"code": "not_found", "message": "知识库不存在"}
+        )
+    if kb.visibility != KbVisibility.public:
+        raise HTTPException(
+            status_code=400, detail={"code": "not_public", "message": "仅公共库可标记为官方"}
+        )
+    kb.is_official = payload.on
+    await db.commit()
+    return await _kb_out(db, kb, user)
 
 
 @router.get("/kbs", response_model=list[KbOut])
@@ -221,8 +253,15 @@ async def create_kb(
     db: AsyncSession = Depends(get_session),
     user: User = Depends(get_current_user),
 ) -> KbOut:
-    """新建库(public 仅 developer 角色)。"""
+    """新建库(public 仅 developer 角色;owner_kind=plugin 仅插件作者/admin,设计 026)。"""
+    from agentplatform.core.kb.model import KbOwnerKind
+
     try:
+        owner_kind = (
+            KbOwnerKind.plugin
+            if payload.owner_kind == "plugin"
+            else KbOwnerKind.user
+        )
         kb = await kb_service.create_kb(
             db,
             name=payload.name,
@@ -231,6 +270,8 @@ async def create_kb(
             visibility=payload.visibility,
             description=payload.description,
             context_pack=payload.context_pack,
+            owner_kind=owner_kind,
+            plugin_name=payload.plugin_name,
         )
     except kb_service.KbError as exc:
         raise _http_error(exc) from exc

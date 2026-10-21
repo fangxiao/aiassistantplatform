@@ -162,6 +162,7 @@ async def register(
     impl_path: str | None = None,
     description: str | None = None,
     owner_id: str | None = None,
+    result_digest: str | None = None,
 ) -> SkillTool:
     """注册资源;同 (id, version) 已存在则更新,否则新增(种子/插件部署共用)。"""
     existing = await session.get(SkillTool, (resource_id, version))
@@ -173,6 +174,7 @@ async def register(
         existing.impl_path = impl_path
         existing.description = description
         existing.owner_id = owner_id
+        existing.result_digest = result_digest
         await session.flush()
         return existing
     row = SkillTool(
@@ -185,6 +187,7 @@ async def register(
         impl_path=impl_path,
         description=description,
         owner_id=owner_id,
+        result_digest=result_digest,
     )
     session.add(row)
     await session.flush()

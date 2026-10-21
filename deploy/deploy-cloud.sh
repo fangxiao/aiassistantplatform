@@ -27,6 +27,10 @@ ssh -i "$KEY" "$HOST" "
   sudo rm -rf agentplatform && mkdir agentplatform
   tar --overwrite -xzf deploy-repo.tar.gz -C agentplatform
   cp /home/ubuntu/.deploy.env agentplatform/.deploy.env
+  # 关键:compose 的 build args 插值只读 .env/shell,不读 env_file(.deploy.env)。
+  # 不复制的话 NEXT_PUBLIC_API_BASE 等永远落 Dockerfile 默认值 localhost:8000,
+  # 浏览器侧请求全打浏览者本机(20261020 实证:云站读的是本地 DB)
+  cp /home/ubuntu/.deploy.env agentplatform/.env
   echo '$REV' > agentplatform/REVISION
   grep -q '$REV' agentplatform/REVISION
   test -f agentplatform/deploy/searxng/settings.yml
@@ -36,6 +40,8 @@ ssh -i "$KEY" "$HOST" "
 
 echo "▶ [4/6] 构建 + 滚动替换(旧容器继续服务至新镜像就绪)"
 ssh -i "$KEY" "$HOST" "cd /home/ubuntu/agentplatform && sudo docker compose up -d --build api web render 2>&1 | tail -1"
+# hub 20261021-1131 事故根治:显式迁移(与 lifespan 启动自动迁移双保险,幂等)
+ssh -i "$KEY" "$HOST" "cd /home/ubuntu/agentplatform && sudo docker compose exec -T api alembic upgrade head 2>&1 | tail -1"
 
 echo "▶ [5/6] 健康探针"
 ssh -i "$KEY" "$HOST" "
@@ -44,6 +50,14 @@ ssh -i "$KEY" "$HOST" "
   curl -sf -o /dev/null http://localhost:8000/api/assistants || exit 1
   curl -sf -o /dev/null http://localhost:3000/ || exit 1
   sudo docker exec agentplatform-api-1 python -c \"import httpx;r=httpx.get('http://searxng:8080/search',params={'q':'health','format':'json'},timeout=20);assert r.status_code==200\"
+  # 前端产物断言:API_BASE 必须烧入同源 /api,而非 localhost 兜底。
+  # 注意 minifier 会保留死代码分支里的 \"http://localhost:8000/api\" 字符串(恒假分支,
+  # 无害),故只断言「= 赋值形态」——历史 bug 的签名是 let i=\"http://localhost:8000/api\"
+  BAD=\$(sudo docker exec agentplatform-web-1 sh -c 'grep -rhoE .=.http://localhost:8000/api .next/static/chunks/ 2>/dev/null | wc -l')
+  GOOD=\$(sudo docker exec agentplatform-web-1 sh -c 'grep -rhoE .[a-z]=./api. .next/static/chunks/ 2>/dev/null | wc -l')
+  echo \"  前端产物签名: 生效 /api=\$GOOD, 残留 localhost 赋值=\$BAD\"
+  test \"\$BAD\" = 0 || exit 1
+  test \"\$GOOD\" -gt 0 || exit 1
   echo '  服务器侧探针通过'
 "
 REV_REMOTE="$(curl -sf --noproxy '*' "$DOMAIN_API/api/specs/revision" | python3 -c 'import json,sys;print(json.load(sys.stdin)["rev"])')"

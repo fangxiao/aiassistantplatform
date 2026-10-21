@@ -72,6 +72,8 @@ def build_system_prompt(
         "- 有限选项 → input.select(禁止让用户回复序号)\n"
         "- 是非/批准 → input.confirm\n"
         "- 交付可复制内容 → action.copy;多维对比 → table;概览 → card\n"
+        "- 涉及流程图/时序图/架构图/状态机 → 严禁 ASCII 字符画/框线,必须输出标准"
+        " ```mermaid``` 代码块(前端矢量渲染、可放大查看);简单并列关系用 markdown 列表即可,不必强行画图\n"
         "输出控件时不要再输出配套的填写指引或确认话术(表单自带字段说明与提交按钮,确认框自带按钮);""文本仅在需要上下文结论时出现,控件前最多一句简短引入,控件后直接结束。\n"
         "- 正确姿势是发起名为 output_block 的真实工具调用(type=input.form,data.fields 为字段数组)。"
         "严禁把 input.form({...})、input.text() 等伪调用语法当文本写进回复——那只是代码样式的文字,用户无法交互\n"

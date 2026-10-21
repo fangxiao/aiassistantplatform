@@ -7,7 +7,7 @@ POST /chat/sessions/{sid}/messages 返回 SSE 流:delta / tool_call / done / err
 import asyncio
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Body, Depends, HTTPException
 from pydantic import BaseModel
 from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -780,14 +780,55 @@ async def regenerate_last(
 @router.post("/sessions/{sid}/continue")
 async def continue_after_interaction(
     sid: uuid.UUID,
+    payload: dict | None = Body(default=None),
     session: AsyncSession = Depends(get_db_session),
     user: User = Depends(get_current_user),
 ) -> StreamingResponse:
-    """交互回填(表单提交/确认等)后自动续跑:以最后一条 user 消息(交互回填文本,
-    如【表单提交】/【交互确认】)作为当前轮触发 agent——不落新消息、不删历史,
-    用户无需再手动输入"继续"。
+    """续跑触发器,两种形态共用一条管线:
+
+    - 默认(无 body):交互回填(表单提交/确认等)后自动续跑——以最后一条 user
+      消息(交互回填文本)作为当前轮触发 agent,不落新消息、不删历史;
+    - body {"reason": "truncated"}(hub 20261021-1043-b59828):max_tokens 截断
+      续写——把最后一条 assistant 消息回置为草稿,以续写指令触发,产物原地
+      并入该消息(与 /resume 同构,但适配"已 finalize 的截断消息")。
     """
     await _ensure_session_owned(session, sid, user.id)
+
+    if (payload or {}).get("reason") == "truncated":
+        from agentplatform.core.message.service import MessageRole
+
+        msgs = await list_messages(session, sid)
+        target = next(
+            (m for m in reversed(msgs) if m.role == MessageRole.assistant), None
+        )
+        if target is None or not message_text(target).strip():
+            raise HTTPException(
+                status_code=404,
+                detail={"code": "no_content", "message": "没有可续写的消息"},
+            )
+        if not target.is_draft:
+            target.is_draft = True
+            await session.flush()
+
+        async def trunc_stream():
+            history = await build_history(session, sid)
+            directive = (
+                "【系统】上一条回复因达到最大输出长度被截断。请从截断处继续完成回答,"
+                "不要重复已输出的内容,保持结构与风格连贯。"
+            )
+            agent_events = agent_stream_for_session(
+                session, sid, directive, save_input=False, prior_history=history
+            )
+            async for chunk in _checkpointed_agent_sse(
+                session, sid, agent_events, draft=target, is_resume=True
+            ):
+                yield chunk
+
+        return StreamingResponse(
+            trunc_stream(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
 
     async def event_stream():
         from agentplatform.core.message.service import MessageRole

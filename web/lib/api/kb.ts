@@ -90,10 +90,17 @@ export interface KbCreatePayload {
   visibility: "private" | "shared" | "public";
   description?: string;
   context_pack?: boolean; // M27:组织上下文包(shared + 四分区预置)
+  owner_kind?: "user" | "plugin"; // 设计 026:plugin=助手专属库(强制 private)
+  plugin_name?: string; // owner_kind=plugin 时的归属插件 name
 }
 
 export async function createKb(payload: KbCreatePayload): Promise<KbInfo> {
   return apiPost<KbInfo>("/kb/kbs", payload);
+}
+
+// 官方库标记(设计 026):仅 admin;仅公共库可标
+export async function setKbOfficial(kbId: string, on: boolean): Promise<KbInfo> {
+  return apiPost<KbInfo>(`/kb/kbs/${kbId}/official`, { on });
 }
 
 export async function updateKb(

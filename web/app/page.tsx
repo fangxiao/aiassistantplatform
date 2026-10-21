@@ -102,6 +102,9 @@ function ChatHome() {
 
   const selectSession = useCallback(async (s: SessionInfo) => {
     setCurrent(s);
+    // 地址栏随当前会话同步(replaceState 不触发导航/effect 重跑):刷新、
+    // 复制链接、深链三场景一致,不再冻结在进站时的旧 sessionId
+    window.history.replaceState(null, "", `/?sessionId=${s.id}`);
     try {
       const history = await getHistory(s.id);
       setMessages(history);
@@ -128,7 +131,10 @@ function ChatHome() {
     setShowChannelView((v) => {
       const next = !v;
       // 切回我的会话时清掉当前选中,避免停留在打不开的通道会话上下文
-      if (!next) setCurrent(null);
+      if (!next) {
+        setCurrent(null);
+        window.history.replaceState(null, "", "/");
+      }
       return next;
     });
   }, []);
@@ -348,8 +354,13 @@ function ChatHome() {
               };
             });
           } else if (ev.event === "done") {
-            const d = ev.data as { message_id?: string };
-            patch((m) => ({ ...m, id: d.message_id ?? m.id, reasoning: undefined }));
+            const d = ev.data as { message_id?: string; truncated?: boolean };
+            patch((m) => ({
+              ...m,
+              id: d.message_id ?? m.id,
+              reasoning: undefined,
+              truncated: d.truncated || m.truncated,
+            }));
           } else if (ev.event === "error") {
             const d = ev.data as { message?: string; resumable?: boolean; message_id?: string };
             if (d.resumable && d.message_id) {
@@ -382,6 +393,49 @@ function ChatHome() {
       }
     },
     [current, streaming, refreshSessions]
+  );
+  // 截断续写(hub 20261021-1043):max_tokens 截断的消息从截断处接着写,原地并入该气泡
+  const handleContinueTruncated = useCallback(
+    async (bubbleId: string) => {
+      if (!current || streaming) return;
+      setStreaming(true);
+      let target = bubbleId;
+      const patch = (fn: (m: ChatMessage) => ChatMessage) =>
+        setMessages((ms) => ms.map((m) => (m.id === target ? fn(m) : m)));
+      const controller = new AbortController();
+      abortRef.current = controller;
+      try {
+        for await (const ev of continueChat(current.id, controller.signal, "truncated")) {
+          if (ev.event === "resume_started") {
+            // 服务端把目标消息回置为草稿续写,bubble id 切为该行 id
+            const d = ev.data as { message_id?: string };
+            const newId = d.message_id ?? target;
+            setMessages((ms) => ms.map((m) => (m.id === target ? { ...m, id: newId } : m)));
+            target = newId;
+          } else if (ev.event === "delta") {
+            const d = ev.data as { text?: string };
+            patch((m) => ({ ...m, text: m.text + (d.text ?? "") }));
+          } else if (ev.event === "block_meta") {
+            const block = ev.data as ContentBlock;
+            patch((m) => ({ ...m, blocks: [...(m.blocks ?? []), block] }));
+          } else if (ev.event === "tool_call") {
+            const d = ev.data as ToolCallInfo;
+            patch((m) => ({ ...m, toolCalls: [...(m.toolCalls ?? []), d] }));
+          } else if (ev.event === "done") {
+            const d = ev.data as { truncated?: boolean };
+            patch((m) => ({ ...m, truncated: d.truncated || false }));
+          } else if (ev.event === "error") {
+            const d = ev.data as { message?: string };
+            patch((m) => ({ ...m, text: m.text + `\n\n[错误] ${d.message ?? "未知"}` }));
+          }
+        }
+      } catch (e) {
+        patch((m) => ({ ...m, text: m.text + `\n\n[错误] ${String(e)}` }));
+      } finally {
+        setStreaming(false);
+      }
+    },
+    [current, streaming]
   );
   // 断点续跑(设计 016 §2 / ADR 0009):从中断草稿处继续,产物原地并入该气泡
   const handleResumeDraft = useCallback(
@@ -651,6 +705,7 @@ function ChatHome() {
                   const history = await getHistory(sessionId);
                   setMessages(history);
                   setCurrent({ id: sessionId } as never);
+                  window.history.replaceState(null, "", `/?sessionId=${sessionId}`);
                 } catch {
                   // 加载失败则仅切视图
                 }
@@ -875,6 +930,9 @@ function ChatHome() {
             onInteract={handleInteract}
             onResume={(m) => {
               if (m.resumable) void handleResumeDraft(m.id, m.resumable);
+            }}
+            onContinue={(m) => {
+              if (m.truncated) void handleContinueTruncated(m.id);
             }}
             onRegenerate={() => void handleRegenerate(messages[messages.length - 1]?.id ?? "")}
             onSaveToKb={(content) =>

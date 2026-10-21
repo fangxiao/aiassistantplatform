@@ -15,6 +15,7 @@ import {
   publishKb,
   retryDocument,
   searchKb,
+  setKbOfficial,
   uploadDocument,
 } from "../../lib/api/kb";
 import { apiGet, apiPost } from "../../lib/api/client";
@@ -56,6 +57,7 @@ export default function KbPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [role, setRole] = useState<string>("user");
+  const [myPlugins, setMyPlugins] = useState<{ name: string; display_name?: string | null }[]>([]);
 
   // 新建库表单
   const [showCreate, setShowCreate] = useState(false);
@@ -65,6 +67,8 @@ export default function KbPage() {
     visibility: "private",
     description: "",
     context_pack: false,
+    owner_kind: "user" as "user" | "plugin",
+    plugin_name: "",
   });
   const [creating, setCreating] = useState(false);
 
@@ -94,6 +98,12 @@ export default function KbPage() {
     }
     const u = getUser();
     if (u?.role) setRole(u.role);
+    // 设计 026:developer 名下有插件时,建库弹窗提供「归属助手」选项
+    if (u?.role === "developer" || u?.role === "admin") {
+      apiGet<{ name: string; display_name?: string | null }[]>("/plugins")
+        .then((ps) => setMyPlugins(ps))
+        .catch(() => undefined);
+    }
     void refreshKbs();
   }, [router]);
 
@@ -147,17 +157,22 @@ export default function KbPage() {
     e.preventDefault();
     setCreating(true);
     try {
+      const isPluginKb = createForm.owner_kind === "plugin" && !!createForm.plugin_name;
       const kb = await createKb({
         name: createForm.name.trim(),
         slug: createForm.slug.trim(),
-        visibility: createForm.context_pack
-          ? "shared"
-          : (createForm.visibility as "private" | "shared" | "public"),
+        visibility: isPluginKb
+          ? "private"
+          : createForm.context_pack
+            ? "shared"
+            : (createForm.visibility as "private" | "shared" | "public"),
         description: createForm.description.trim() || undefined,
         context_pack: createForm.context_pack,
+        owner_kind: isPluginKb ? "plugin" : "user",
+        plugin_name: isPluginKb ? createForm.plugin_name : undefined,
       });
       setShowCreate(false);
-      setCreateForm({ name: "", slug: "", visibility: "private", description: "", context_pack: false });
+      setCreateForm({ name: "", slug: "", visibility: "private", description: "", context_pack: false, owner_kind: "user", plugin_name: "" });
       await refreshKbs(kb.id);
     } catch (err) {
       alert(`创建知识库失败: ${err instanceof Error ? err.message : err}`);
@@ -334,8 +349,14 @@ export default function KbPage() {
               <div>
                 <label className="block text-slate-600 mb-1">可见性</label>
                 <select
-                  value={createForm.context_pack ? "shared" : createForm.visibility}
-                  disabled={createForm.context_pack}
+                  value={
+                    createForm.owner_kind === "plugin"
+                      ? "private"
+                      : createForm.context_pack
+                        ? "shared"
+                        : createForm.visibility
+                  }
+                  disabled={createForm.context_pack || createForm.owner_kind === "plugin"}
                   onChange={(e) => setCreateForm({ ...createForm, visibility: e.target.value })}
                   className="w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 focus:border-indigo-500 focus:outline-hidden disabled:bg-slate-100 disabled:text-slate-400"
                 >
@@ -344,6 +365,29 @@ export default function KbPage() {
                   {role === "developer" && <option value="public">公共（所有用户可挂载）</option>}
                 </select>
               </div>
+              {myPlugins.length > 0 && (
+                <div>
+                  <label className="block text-slate-600 mb-1">归属（设计 026：助手专属库）</label>
+                  <select
+                    value={createForm.plugin_name || (createForm.owner_kind === "plugin" ? myPlugins[0].name : "")}
+                    onChange={(e) =>
+                      setCreateForm({
+                        ...createForm,
+                        owner_kind: e.target.value ? "plugin" : "user",
+                        plugin_name: e.target.value,
+                      })
+                    }
+                    className="w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 focus:border-indigo-500 focus:outline-hidden"
+                  >
+                    <option value="">我自己（普通库）</option>
+                    {myPlugins.map((p) => (
+                      <option key={p.name} value={p.name}>
+                        助手「{p.display_name || p.name}」专属库（会话内自动挂载，不进用户列表）
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
               <div>
                 <label className="block text-slate-600 mb-1">描述（可选）</label>
                 <input
@@ -415,10 +459,44 @@ export default function KbPage() {
                             🏢 上下文包
                           </span>
                         )}
+                        {kb.owner_kind === "plugin" && (
+                          <span
+                            className="shrink-0 rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-700"
+                            title="助手专属库:仅该助手的会话可检索,归属即挂载(设计 026)"
+                          >
+                            🤖 助手库
+                          </span>
+                        )}
+                        {kb.is_official && (
+                          <span
+                            className="shrink-0 rounded border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-700"
+                            title="官方库:平台背书(设计 026)"
+                          >
+                            🛡 官方
+                          </span>
+                        )}
                       </div>
                       <span className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-semibold border ${vis.cls}`}>
                         {vis.label}
                       </span>
+                      {role === "admin" && kb.visibility === "public" && (
+                        <button
+                          type="button"
+                          onClick={async (e) => {
+                            e.stopPropagation();
+                            try {
+                              const updated = await setKbOfficial(kb.id, !kb.is_official);
+                              setKbs((prev) => prev.map((k) => (k.id === updated.id ? { ...k, is_official: updated.is_official } : k)));
+                            } catch (err) {
+                              alert(`官方标记失败: ${err instanceof Error ? err.message : err}`);
+                            }
+                          }}
+                          className="shrink-0 rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[10px] text-slate-500 transition hover:border-indigo-300 hover:text-indigo-600"
+                          title={kb.is_official ? "取消平台官方背书" : "标记为平台官方库(设计 026)"}
+                        >
+                          {kb.is_official ? "取消官方" : "🛡 标为官方"}
+                        </button>
+                      )}
                     </div>
                     <div className="mt-1 font-mono text-[10px] text-slate-400 truncate">
                       kb:{kb.slug} · v{kb.version}

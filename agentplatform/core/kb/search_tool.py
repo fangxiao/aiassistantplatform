@@ -13,7 +13,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from agentplatform.config import settings
-from agentplatform.core.kb.model import KbVisibility, KnowledgeBase
+from agentplatform.core.kb.model import KbOwnerKind, KbVisibility, KnowledgeBase
 from agentplatform.core.kb.retriever import retriever
 from agentplatform.core.llm.embeddings import embed_texts, resolve_embedding_endpoint
 from agentplatform.core.registry.service import resolve, split_dependency
@@ -66,13 +66,16 @@ async def resolve_allowed_kb_ids(
     plugin_manifest: dict | None,
     plugin_mounted_kb_ids: list[uuid.UUID] | None = None,
     session_user_id: str | None = None,
+    plugin_name: str | None = None,
 ) -> list[uuid.UUID]:
-    """组装会话允许检索的库(设计 008 §3.3 / §4.3)。
+    """组装会话允许检索的库(设计 008 §3.3 / §4.3 + 026 第 5 来源)。
 
     = sessions.mounted_kb_ids(用户挂载,创建/更新时已校验可读)
     ∪ 插件 depends_on 中 kb: 资源解析出的公共库(注册表 kind=kb → knowledge_bases)
     ∪ plugins.mounted_kb_ids(助手运行时挂载,写入时已校验 public+active;
-      例外:M27 组织上下文包 shared 可挂,但运行时按当前用户成员资格过滤)。
+      例外:M27 组织上下文包 shared 可挂,但运行时按当前用户成员资格过滤)
+    ∪ 当前插件的专属库(设计 026:owner_kind=plugin ∧ owner_id=插件 name,
+      归属即挂载,零配置;name 重部署稳定 → 自动重新认领)。
     去重;防御性二次校验可见性(挂载校验之后库被转 private 等边界)。
     """
     allowed: dict[uuid.UUID, None] = {}
@@ -109,6 +112,20 @@ async def resolve_allowed_kb_ids(
         ).all()
         for kb in personal:
             allowed.setdefault(kb.id, None)
+    # 设计 026 第 5 来源:当前会话插件的专属库(归属即挂载,不经任何挂载入口;
+    # 不进 mounted_set——库被删除/下架时对在途会话即时失效)
+    if plugin_name:
+        plugin_kbs = (
+            await db.scalars(
+                select(KnowledgeBase).where(
+                    KnowledgeBase.owner_kind == KbOwnerKind.plugin,
+                    KnowledgeBase.owner_id == plugin_name,
+                    KnowledgeBase.status == "active",
+                )
+            )
+        ).all()
+        for kb in plugin_kbs:
+            allowed.setdefault(kb.id, None)
     # 防御性过滤:public 需 active;private 须来自挂载入口(写入时已校验可读)
     # 或为当前用户本人所有;组织上下文包(M27,shared)可经插件挂载进入,
     # 但仅当当前用户是包成员
@@ -121,6 +138,11 @@ async def resolve_allowed_kb_ids(
             kb.visibility == KbVisibility.public
             or kid in mounted_set
             or (session_user_id and str(kb.owner_id) == str(session_user_id))
+            or (
+                plugin_name
+                and kb.owner_kind == KbOwnerKind.plugin
+                and kb.owner_id == plugin_name
+            )
             or (
                 kb.is_context_pack
                 and kb.visibility == KbVisibility.shared

@@ -30,11 +30,19 @@ from agentplatform.core.agent.http_action import HTTP_ACTION_TOOL_ID
 from agentplatform.core.agent.http_action import run as http_action_run
 from agentplatform.core.agent.image_gen import IMAGE_GEN_TOOL_ID
 from agentplatform.core.agent.image_gen import run as image_gen_run
+from agentplatform.config import settings
 from agentplatform.core.agent.messages import build_messages, build_system_prompt
+from agentplatform.core.agent.payload_compact import (
+    BUILTIN_RESULT_DIGESTS,
+    apply_tool_result_aging,
+    compact_tool_result,
+)
 from agentplatform.core.agent.text_fallback import _extract_html_fallback
 from agentplatform.core.agent.tools import build_tools
 from agentplatform.core.agent.notify_tool import NOTIFY_TOOL_ID
 from agentplatform.core.agent.notify_tool import run as notify_run
+from agentplatform.core.agent.doc_view import DOC_VIEW_TOOL_ID
+from agentplatform.core.agent.doc_view import run as doc_view_run
 from agentplatform.core.agent.web_search import WEB_SEARCH_TOOL_ID
 from agentplatform.core.agent.web_search import run as web_search_run
 from agentplatform.core.kb.search_tool import KB_SEARCH_TOOL_ID, run_kb_search
@@ -46,7 +54,24 @@ from agentplatform.core.registry.service import resolve
 from agentplatform.core.workbench.todo_tool import WORKBENCH_TODO_TOOL_ID
 from agentplatform.core.workbench.todo_tool import run as todo_run
 
-MAX_ITERATIONS = 6
+# 20261020 工单 20261020-1418-b7da6b(offline-fintech-expert):复杂专业场景下
+# 领域计算工具 + 多个 output_block + 知识库检索的组合链路极易在 6 轮内耗尽,
+# 已算出的真实数据因无终答轮全部丢弃。放宽至 10,并在末轮注入强截断提示。
+MAX_ITERATIONS = 10
+
+# 末轮截断提示:要求模型放弃继续调用工具,立即基于已有工具结果输出终答
+_FINAL_ROUND_NOTICE = (
+    "【系统提示】本轮是本次回答的最后一轮。请勿再调用任何工具,"
+    "立即基于以上已获得的工具结果与信息,输出面向用户的最终完整结论;"
+    "不要输出内部过程描述。"
+)
+
+# 截断续写指令(设计 025/hub 20261021-1043):终答因 max_tokens 截断且助手
+# 声明了自动续写时,要求模型从中断处接着输出
+_CONTINUATION_DIRECTIVE = (
+    "【系统】你的回复因达到最大输出长度被截断。请从中断处继续完成回答,"
+    "不要重复已输出的内容,保持结构与风格连贯。"
+)
 
 
 def _log_orchestration(required: set, tools: set, skills: set, missing: set) -> None:
@@ -141,6 +166,8 @@ async def run_agent(
     user_message: str,
     history: list[dict] | None = None,
     max_iterations: int = MAX_ITERATIONS,
+    # 截断自动续写轮数(设计 025):0=关;由 chat 层按 manifest 声明钳制后传入
+    auto_continue_rounds: int = 0,
     owner_id: str | None = None,
     allowed_kb_ids: list[uuid.UUID] | None = None,
     memories: list[str] | None = None,
@@ -170,6 +197,7 @@ async def run_agent(
         user_message=user_message,
         history=history,
         max_iterations=max_iterations,
+        auto_continue_rounds=auto_continue_rounds,
         owner_id=owner_id,
         allowed_kb_ids=allowed_kb_ids,
         memories=memories,
@@ -239,6 +267,8 @@ async def stream_agent(
     user_message: str,
     history: list[dict] | None = None,
     max_iterations: int = MAX_ITERATIONS,
+    # 截断自动续写轮数(设计 025):0=关;chat 层按 manifest 声明 + 平台 cap 钳制
+    auto_continue_rounds: int = 0,
     owner_id: str | None = None,
     plugin_desc: str | None = None,
     allowed_kb_ids: list[uuid.UUID] | None = None,
@@ -382,7 +412,8 @@ async def stream_agent(
             from agentplatform.core.registry.service import bump_use_count
 
             await bump_use_count(session, rid, rver)
-        if rid and rkind == SkillToolKind.tool:
+        # M44/设计 027:doc_view 返回 dict(图像随轮循环注入),此处仅文本路径工具适用
+        if rid and rkind == SkillToolKind.tool and isinstance(result, str):
             urls = set(
                 _re.findall(r'https?://[^\s\"<>]+|/api/files/raw\?[^\s\"<>]+', result or "")
             )
@@ -450,6 +481,10 @@ async def stream_agent(
             if resource.id == WEB_SEARCH_TOOL_ID:
                 # 联网搜索:无 DB 依赖,纯网络调用(M15 P1)
                 return await web_search_run(args)
+            if resource.id == DOC_VIEW_TOOL_ID:
+                # PDF 页面渲染(M44/设计 027):返回 dict(图像不进工具结果字符串,
+                # 由轮末注入为多模态消息——base64 进 LLM 文本上下文是事故)
+                return await doc_view_run(args)
             if resource.id == NOTIFY_TOOL_ID:
                 # 主动触达(20261015 方案 B):推送用户已配置通知通道
                 return await notify_run(args, user_id=owner_id)
@@ -524,7 +559,27 @@ async def stream_agent(
 
     final_answer_seen = False  # 20261015:是否出现过终答轮(无工具调用的轮)
     empty_rounds = 0  # 20261017:连续空响应计数
-    for _ in range(max_iterations):
+    # 设计 024 L1.5 簿记:每轮工具消息在 messages 中的索引;只原地改写不增删
+    tool_msg_rounds: list[list[int]] = []
+    aged_tool_indices: set[int] = set()
+    for _round_idx in range(max_iterations):
+        # 20261020 工单 20261020-1418-b7da6b:末轮强截断提示——此前轮次耗尽时
+        # 模型还停在"调用下一批工具"的计划里,只能落入无正文的通用兜底,
+        # 前面若干轮已算出的真实数据/组件全部无法交付
+        if _round_idx == max_iterations - 1:
+            messages.append({"role": "user", "content": _FINAL_ROUND_NOTICE})
+        # 设计 024 L1.5:轮次老化——达到起始轮后,除最近 2 轮外的工具消息归档为
+        # 短摘要(原地改写不增删;在拦截器重绑定 messages 前执行,索引簿记稳定)
+        apply_tool_result_aging(
+            messages,
+            tool_msg_rounds,
+            aged_tool_indices,
+            current_round=_round_idx + 1,
+            start_round=settings.agent_tool_aging_start_round,
+        )
+        round_tool_indices: list[int] = []  # 本轮工具消息索引(轮末并入簿记)
+        # M44/设计 027:doc_view 渲染的页图(轮末注入多模态消息,模型直接看图)
+        round_view_images: list[dict] = []
         delta_chunks: list[str] = []
         reasoning_chunks: list[str] = []
         calls: list[ToolCall] = []
@@ -668,8 +723,21 @@ async def stream_agent(
                         text="\n\n*(系统:检测到交付校验未过,已要求助手补齐)*\n\n",
                     )
                     continue
-            # 没有工具调用: 本轮对话流式生成完毕，直接退出
+            # 没有工具调用: 本轮对话流式生成完毕。截断自动续写(设计 025/
+            # hub 20261021-1043):finish_reason 为截断且还有额度时不退出——
+            # 半截答案回填 assistant 消息,注入续写指令再跑一轮;
+            # 对前端是同一条 delta 流的连续拼接
             final_answer_seen = True
+            if (
+                auto_continue_rounds > 0
+                and (last_finish_reason or "") in ("length", "max_tokens")
+                and accumulated_text.strip()
+            ):
+                auto_continue_rounds -= 1
+                messages.append({"role": "assistant", "content": accumulated_text})
+                messages.append({"role": "user", "content": _CONTINUATION_DIRECTIVE})
+                yield AgentEvent(type="delta", text="\n\n")
+                continue
             break
 
         # M39(20261014):LLM 偶尔生成非法 JSON 参数 → 下轮发给 LLM 被 400 拒绝;
@@ -824,6 +892,12 @@ async def stream_agent(
                         # (20260928 断流事故日志证据:Task exception was never retrieved)
                         if not exec_task.done():
                             exec_task.cancel()
+                    # M44/设计 027:doc_view 的 dict 结果即刻转摘要文本——base64 不得
+                    # 流入 result(后续 produced_urls 扫描/压缩/落 trace 全是文本路径),
+                    # 图像由轮末统一注入为多模态消息
+                    if isinstance(result, dict):
+                        round_view_images.extend(result.get("images") or [])
+                        result = str(result.get("summary") or result.get("error") or "渲染完成")
                     # M40(插件反馈 2):skill/tool 空结果标准化——不给 LLM "自言自语纠错"的机会
                     if not result or not str(result).strip():
                         result = (
@@ -861,8 +935,37 @@ async def stream_agent(
                         except Exception:
                             pass
 
-            messages.append({"role": "tool", "tool_call_id": tc.id, "content": result})
+            # 设计 024 L1:单条超阈值压缩(模型副本瘦身;完整结果已随上方
+            # tool_call 事件下发前端)。digest 优先级:插件声明 > 平台内置映射
+            _digest = None
+            if tc.name != "output_block":
+                _digest = getattr(resource, "result_digest", None) or BUILTIN_RESULT_DIGESTS.get(
+                    norm_name
+                )
+            compacted = compact_tool_result(
+                result, max_chars=settings.agent_tool_result_max_chars, digest_hint=_digest
+            )
+            round_tool_indices.append(len(messages))
+            messages.append({"role": "tool", "tool_call_id": tc.id, "content": compacted})
 
+        # 设计 024 L1.5:本轮工具消息索引并入簿记(无工具轮记空表,保持 1 基轮号对齐)
+        tool_msg_rounds.append(round_tool_indices)
+        # M44/设计 027:doc_view 页图注入——「系统注入 user 消息 + image_url 多部分」
+        # (与 _FINAL_ROUND_NOTICE 同款注入通道),下一轮模型直接看图;
+        # 多模态路由由 chat 层按会话含 PDF 预先切换(设计 012)
+        if round_view_images:
+            messages.append(
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": "(系统注入:doc_view 渲染的文档页面图像,请直接查看)"},
+                        *[
+                            {"type": "image_url", "image_url": {"url": img["data_url"]}}
+                            for img in round_view_images
+                        ],
+                    ],
+                }
+            )
         # 工具执行会开启事务(如 kb_search 的检索查询);在下一轮长流式前提交释放,
         # 避免 idle-in-transaction 超时被 PG 断连,导致流结束后的消息落库失败。
         await session.commit()

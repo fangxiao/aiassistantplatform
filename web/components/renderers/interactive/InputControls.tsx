@@ -538,7 +538,9 @@ export function InputFormRenderer({ block, onInteract }: ControlProps) {
   return (
     <form
       onSubmit={handleSubmit}
-      className="my-3 w-full rounded-lg border border-slate-200 bg-white p-4 shadow-sm"
+      // hub 20261021-1721:表单所在气泡是收缩容器,w-full 撑不开——加响应式最小宽
+      // (min 按聊天列宽解析:桌面 ≥480px,窄屏回落 100% 不溢出),避免 5~6 字段表单挤成 ~320px
+      className="my-3 w-full min-w-[min(100%,30rem)] rounded-lg border border-slate-200 bg-white p-4 shadow-sm"
     >
       {title && <h4 className="mb-3 text-sm font-bold text-slate-800">{title}</h4>}
       <NestingContext.Provider value={1}>
