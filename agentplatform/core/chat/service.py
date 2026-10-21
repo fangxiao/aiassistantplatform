@@ -346,7 +346,7 @@ def _load_doc_digest(url: str) -> str:
             return ""
         text = _parse_doc_text_cached(local)
         head = text[:_DOC_DIGEST_CHARS] + ("…" if len(text) > _DOC_DIGEST_CHARS else "")
-        hint = tool_hint(url)
+        hint = _doc_view_hint_with_url(url)  # hub 20261021-2022:摘要必须带显式 URL,否则追问轮模型无法回传
         return (
             f"【文档 {local.name}(历史附件,全文已于上传轮提供,上文助手分析可引用)】\n"
             f"{head}{chr(10) + hint if hint else ''}"

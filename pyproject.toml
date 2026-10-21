@@ -31,6 +31,7 @@ dependencies = [
     "croniter>=6.2.4",
     "pypdfium2>=4",
     "pillow>=10",
+    "pypinyin>=0.53",
 ]
 
 [project.scripts]

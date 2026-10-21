@@ -48,14 +48,24 @@ _RENDER_SCALE = 2.0  # 2x 缩放保证小字可读(设计 027 §3-2)
 
 
 def _local_path_of(url: str) -> Path | None:
-    """服务端 raw URL → 本地路径;非平台文件返回 None。"""
+    """服务端 raw URL → 本地路径;非平台文件返回 None。
+
+    容错(hub 20261021-2022):模型偶回传纯文件名——按 uploads 目录回退查找,
+    免因 URL 形态差一字而全链路报「不可读」。
+    """
     try:
         q = parse_qs(urlparse(url).query).get("path", [""])
         p = Path(q[0]) if q and q[0] else None
         if p and p.exists() and p.is_file():
             return p
-    except Exception:  # noqa: BLE001 非法 URL 按不可见处理
-        return None
+    except Exception:  # noqa: BLE001 非法 URL 走文件名回退
+        pass
+    # 纯文件名回退:uploads 下查找(不自造任意路径,只认该目录)
+    name = (url or "").strip().split("?")[0].rsplit("/", 1)[-1]
+    if name and re.fullmatch(r"[\w.\-]+", name):
+        fallback = Path.home() / ".agentplatform" / "uploads" / name
+        if fallback.is_file():
+            return fallback
     return None
 
 

@@ -1,0 +1,58 @@
+# 任务拆解 · Octop 补齐路线(M46-M49,2026-10-21 夜间全权执行)
+
+- 文档版本:v1.0
+- 日期:2026-10-21 晚
+- 授权:用户「全部都做……中间所有都按照你的推荐方案来不需要问我了」(整夜自主,明早验收)
+- 依据:[补齐清单](../research/octop-analysis.md) 28 项四档分级;⛔ 项维持不做
+- 状态锚点:每完成一项打 ✅ 并提交;长会话摘要后以本文件为续作依据
+
+## M46 · 安全与治理底座(P0)
+
+- [ ] 1. HITL 工具审批:泛化 http_action 写确认闸门——任意工具 approval 模式
+      (守卫规则 severity=approval → input.confirm 挂起 → 续跑)
+- [ ] 2. YAML 命令守卫:规则=数据(工具×参数×正则×severity: block/warn/approval),
+      ~/.agentplatform/security/tool_guard.yaml,保存校验+恢复出厂+审计
+- [ ] 3. AGENTS.md 可执行契约:平台仓根新增(import 边界矩阵+hard bans+
+      Where-to-look 索引+豁免清单)
+- [x] 4. 中文工具名拼音化(注册/loop 工具名清洗,原名进描述)
+- [ ] 5. 首启防抢注核查(auth-hardening 018 对照 Octop 三件套,补缺即记)
+
+## M47 · 生态入口与运行时韧性(P0-P1)
+
+- [ ] 6. Agent-as-MCP 入口:/api/mcp 暴露 list_assistants/call_assistant(走既有
+      agent 管线,token 鉴权)
+- [ ] 7. steer 软打断:stop 在工具边界抢占,排队消息续跑(对照 Octop WS 通道)
+- [ ] 8. 用户级 workspace jail + 宿主路径黑名单(sandbox 红线上叠加)
+- [ ] 9. 凭证哨兵脱敏(端点密钥回显 ********,保存还原)
+
+## M48 · 多智能体与插件表达力(P1 大件)
+
+- [ ] 10. 插件 hook kind:AgentMiddleware(before/after model)注册与挂载
+- [ ] 11. 团队多智能体:kind=team 协调者+编制 manifest+异步派工+房间流式
+- [ ] 12. 专家即文件包:助手模板目录规范(人格/技能/引导)+发布快照
+
+## M49 · 渠道与连接器(P1)
+
+- [ ] 13. ACP 出站委派(acp_runner 工具+权限透传)
+- [ ] 14. 插件 channel kind
+- [ ] 15. Connector 三模式骨架 + catalog.json
+- [ ] 16. IM 渠道扩面(按 gateway 模式评估钉钉/TG 至少一条打通)
+- [ ] 17. 邮件触发定时任务
+
+## 随手项(穿插完成)
+
+- [ ] 18. CHANGELOG 用户语言化纪律(建 CHANGELOG.md 并补今日条目)
+- [ ] 19. KB pptx 解析
+- [ ] 20. seed「卸载不复活」语义核查
+
+## 运营项(维持闸门,不夜间执行)
+
+- EC2 部署:等 fintech/savetoken 复验回音 + 用户晨间指令(用户此前明确「测完再说」)
+- git push:未授权 push,分支本地累积
+- hub remote SSH:✅ 已获授权按推荐方案执行(夜间开场即修)
+
+## 执行纪律
+
+- 每项:E2E(真实 PG+网关能测即测)+ 单测 + 提交(引用设计/任务文档)
+- hub 消息随到随处理(✅ 自决;原 ⛔ 项按用户本次全权委托可自决,涉 EC2/对外发布除外)
+- 守望保持在线;每完成一个里程碑重建本地容器并刷 REVISION

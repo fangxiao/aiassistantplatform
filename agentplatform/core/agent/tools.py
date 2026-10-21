@@ -3,6 +3,8 @@
 把插件依赖的 skill/tool 映射为 OpenAI function 定义,LLM 通过 tool_calls 显式发起。
 """
 
+import re
+
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from agentplatform.core.registry.model import SkillTool, SkillToolKind
@@ -59,6 +61,25 @@ def _sanitize_schema(schema: dict) -> dict:
     return res
 
 
+def safe_function_name(rid: str) -> str:
+    """LLM 函数名清洗(M46-4/Octop 吸收⑨):`:`→`__`,中文→拼音,非法字符→`_`。
+
+    原名保留在注册表 id 与描述前缀——模型按拼音名调用,dispatch 反查走同款
+    清洗比对(dispatch._find_resource),用户可见名不受影响。
+    """
+    name = rid.replace(":", "__")
+    if re.fullmatch(r"[A-Za-z0-9_-]{1,64}", name):
+        return name
+    try:
+        from pypinyin import lazy_pinyin
+
+        name = "".join(lazy_pinyin(name))
+    except Exception:  # noqa: BLE001 依赖缺失降级为纯清洗
+        pass
+    name = re.sub(r"[^A-Za-z0-9_-]", "_", name)[:64].strip("_") or "tool"
+    return name
+
+
 def to_function_schema(row: SkillTool) -> dict:
     """注册表行 -> OpenAI function 定义。"""
     schema = row.schema_ or {}
@@ -68,7 +89,9 @@ def to_function_schema(row: SkillTool) -> dict:
         params = schema.get("parameters") or {"type": "object", "properties": {}}
     params = _sanitize_schema(params)
     desc = row.description or f"Skill or Tool: {row.name or row.id}"
-    safe_name = row.id.replace(":", "__")
+    safe_name = safe_function_name(row.id)
+    if safe_name != row.id.replace(":", "__"):
+        desc = f"[原名: {row.id}] {desc}"  # 拼音化后标注原名,便于模型/用户对齐
     return {
         "type": "function",
         "function": {

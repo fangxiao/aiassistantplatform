@@ -22,6 +22,12 @@ def _find_resource(name: str, resources: dict[str, SkillTool]) -> SkillTool | No
     bare = norm.split(":", 1)[-1].split("@", 1)[0].strip()
     if bare in resources:
         return resources[bare]
+    # 拼音化清洗名反查(M46-4):中文工具以拼音名下发/回调,与 build_tools 同款清洗
+    from agentplatform.core.agent.tools import safe_function_name
+
+    for rid, res in resources.items():
+        if safe_function_name(rid) == name:
+            return res
     if name.startswith("tool_"):
         candidate = f"tool:{name[5:]}"
         if candidate in resources:
