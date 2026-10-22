@@ -255,3 +255,33 @@ class TestUserKbMounts:
             raise AssertionError("未拒")
         except HTTPException as e:
             assert e.status_code == 404
+
+
+class TestKbImageOcr:
+    """M51-4 KB 图片 OCR:英文/中文识别 + 空图返回空串。"""
+
+    def _make_img(self, text: str, tmp):
+        from PIL import Image, ImageDraw, ImageFont
+
+        img = Image.new("RGB", (600, 200), "white")
+        d = ImageDraw.Draw(img)
+        font = ImageFont.truetype("/System/Library/Fonts/Hiragino Sans GB.ttc", 48)
+        d.text((30, 50), text, fill="black", font=font)
+        p = tmp / f"ocr-{abs(hash(text)) % 9999}.png"
+        img.save(p)
+        return p
+
+    def test_ocr_en_cn_and_blank(self, tmp_path) -> None:
+        import agentplatform.core.kb.pipeline as pl
+
+        pl._OCR = None  # 惰性初始化从零
+        en = pl.parse_document("image/png", self._make_img("Hello OCR 12345", tmp_path))
+        assert "Hello OCR" in en
+        cn = pl.parse_document("image/png", self._make_img("授信通过率提升", tmp_path))
+        assert "授信" in cn
+        # 空白图 → 空串
+        blank = self._make_img("", tmp_path)
+        from PIL import Image
+
+        Image.new("RGB", (100, 100), "white").save(blank)
+        assert pl.parse_document("image/png", blank) == ""

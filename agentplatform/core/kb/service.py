@@ -32,6 +32,12 @@ ALLOWED_MIME = {
     "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     "pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    # M51-4 KB 图片 OCR:截图/扫描件入知识库可检索
+    "png": "image/png",
+    "jpg": "image/jpeg",
+    "jpeg": "image/jpeg",
+    "webp": "image/webp",
+    "bmp": "image/bmp",
 }
 # 文本直存(设计 008 §11):from-text 接口的合法 mime,html 由 pipeline 去标签
 ALLOWED_TEXT_MIME = {"text/markdown", "text/plain", "text/html"}

@@ -12,7 +12,7 @@
       插件声明 `ui.react: "shared"` 时 externals 共享;文档契约更新
 - [x] 3. 插件三级开关(L1 registry×L2 manifest disabled×L3 会话 preferences.tool_toggles,chat 层合并→build_tools exclude):plugin.yaml 工具级 disabled + 会话级 assistant→tool 开关
       (运行时合并:全局 registry 有无 × 助手声明 × 工具禁用;下一轮生效)
-- [ ] 4. KB 图片 OCR:rapidocr(或等价轻量)入 pipeline,图片 mime 走 OCR 出文本
+- [x] 4. KB 图片 OCR(rapidocr-onnxruntime,中英实测通过,惰性加载):rapidocr(或等价轻量)入 pipeline,图片 mime 走 OCR 出文本
 - [ ] 5. 备份子系统:GET /api/admin/backup(触发 pg_dump→tar+manifest),
       保留策略 N 份,恢复说明文档化(恢复操作留人工 SOP)
 - [ ] 6. PWA:web manifest.json + 图标 + 简单 service worker(离线壳页)

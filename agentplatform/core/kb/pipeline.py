@@ -112,6 +112,8 @@ def parse_document(mime: str, path: Path) -> str:
         return _xlsx_to_text(path)
     if mime == "application/vnd.openxmlformats-officedocument.presentationml.presentation":
         return _pptx_to_text(path)  # M49-19:PPT 幻灯片文本(备注并入)
+    if mime.startswith("image/"):
+        return _image_ocr_to_text(path)  # M51-4:图片 OCR(截图/扫描件)
     if mime in ("text/markdown", "text/plain"):
         return path.read_text(encoding="utf-8", errors="replace")
     if mime == "text/html":
@@ -366,3 +368,27 @@ def _pptx_to_text(path: Path) -> str:
                 lines.append(f"(备注:{note})")
         out.append("\n".join(lines))
     return "\n\n".join(out)
+
+
+def _image_ocr_to_text(path: Path) -> str:
+    """图片 OCR(M51-4/Octop knowledge-ocr 吸收):rapidocr(onnxruntime,
+    Apache-2.0,模型内置无需下载)。空图/无文字返回空串(上层跳过)。
+
+    惰性加载:首次调用才初始化(启动不拖慢;模型 ~15MB 常驻)。
+    """
+    global _OCR
+    if _OCR is None:
+        from rapidocr_onnxruntime import RapidOCR
+
+        _OCR = RapidOCR()
+    try:
+        result, _ = _OCR(str(path))
+        if not result:
+            return ""
+        # result: [[box, text, score], ...] → 按行拼接
+        return "\n".join(line[1] for line in result if len(line) >= 2)
+    except Exception:  # noqa: BLE001 坏图/不支持的格式返回空
+        return ""
+
+
+_OCR = None
