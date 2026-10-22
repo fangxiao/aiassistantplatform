@@ -20,7 +20,7 @@
       注入按层级配额(long 全量,episode 按相关)
 - [x] 8. 飞书个人机器人骨架(owner_user_id 列+用户 CRUD(≤2)+事件路由派生,迁移 c3e8a1f5d7b2;真实回调待凭证):users.feishu_bots CRUD(Fernet 加密)+ 回调按
       bot 归属路由到用户会话(单测 mock 回调载荷,真凭证到位即激活)
-- [ ] 9. 邮件触发骨架:scheduled_tasks 增 kind=email_trigger + IMAP 轮询器
+- [x] 9. 邮件触发骨架(IMAP 轮询器+凭证加密存取+水位+触发链 mock 单测;真实邮箱联调待凭证):scheduled_tasks 增 kind=email_trigger + IMAP 轮询器
       (单测 mock IMAP;新邮件→prompt 注入助手会话)
 
 ## 闸门(不夜间做)

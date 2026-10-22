@@ -115,3 +115,30 @@ class TestWebhookChannel:
         # 同 user_key 复用同一会话
         out2 = await plugin_webhook(p.name, "tok-e2e-1", {"text": "再问", "user_key": "u1"}, session)
         assert out2["session_id"] == out["session_id"]
+
+
+class TestEmailTrigger:
+    """M51-9 邮件触发骨架:凭证存取(mock IMAP 轮询)。"""
+
+    def test_credential_roundtrip(self) -> None:
+        from agentplatform.core.scheduler.email_trigger import load_credential, store_imap_credential
+
+        prefs = store_imap_credential({}, "imap.example.com", "u@x.dev", "pass123")
+        cfg = prefs["email_trigger"]
+        assert cfg["host"] == "imap.example.com"
+        assert "pass123" not in str(cfg["password_enc"])  # 密文非明文
+        loaded = load_credential(prefs)
+        assert loaded["password"] == "pass123" and loaded["user"] == "u@x.dev"
+        assert load_credential({}) is None
+        assert load_credential(None) is None
+
+    async def test_poll_noop_without_cred(self, session: AsyncSession) -> None:
+        from agentplatform.core.scheduler.email_trigger import poll_and_trigger
+
+        from agentplatform.core.auth.model import UserRole
+        from agentplatform.core.auth.service import create_user
+
+        u = await create_user(session, f"et-{uuid.uuid4()}@t.dev", "p", UserRole.user)
+        await session.commit()
+        n = await poll_and_trigger(session, u)
+        assert n == 0  # 未配置 → 零触发零异常
