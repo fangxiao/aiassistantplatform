@@ -133,3 +133,61 @@ async def delete_bot(
     # DB 行已删:若与 settings 同 app_id 则允许自愈恢复默认网关
     feishu_channel.stop_bot_now(app_id, db_row_exists=False)
     return {"ok": True}
+
+
+@router.post("/webhook/{plugin_name}/{access_token}")
+async def plugin_webhook(
+    plugin_name: str,
+    access_token: str,
+    payload: dict,
+    session: AsyncSession = Depends(get_db_session),
+) -> dict:
+    """插件 webhook 通道(M49/设计 038-14,channel kind v1·webhook 型)。
+
+    外部系统凭插件访问令牌(白牌入口同款 token,owner 可轮换)推消息,
+    平台在「该插件 + payload.user_key」的稳定会话里跑完整 agent 管线,
+    同步返回回复。会话属主=插件 owner(审计与配额归属明确)。
+    鉴权即 token 本身——勿在 URL 之外泄露;轮换即吊销。
+    """
+    from fastapi import HTTPException
+
+    from agentplatform.core.chat.service import agent_stream_for_session
+    from agentplatform.core.plugin.model import Plugin, PluginStatus
+    from agentplatform.core.session.model import Session
+
+    text = str(payload.get("text") or "").strip()
+    user_key = str(payload.get("user_key") or "default").strip() or "default"
+    if not text:
+        raise HTTPException(status_code=400, detail={"message": "text 不能为空"})
+
+    plugin = await session.scalar(
+        select(Plugin).where(
+            Plugin.name == plugin_name,
+            Plugin.access_token == access_token,
+            Plugin.status == PluginStatus.active,
+        )
+    )
+    if plugin is None:
+        raise HTTPException(status_code=404, detail={"message": "通道不存在或令牌失效"})
+
+    sess = (
+        await session.scalars(
+            select(Session)
+            .where(
+                Session.plugin_id == plugin.id,
+                Session.title == f"webhook:{user_key}",
+            )
+            .order_by(Session.created_at.desc())
+            .limit(1)
+        )
+    ).first()
+    if sess is None:
+        sess = Session(user_id=plugin.owner_id, plugin_id=plugin.id, title=f"webhook:{user_key}")
+        session.add(sess)
+        await session.commit()
+
+    parts: list[str] = []
+    async for ev in agent_stream_for_session(session, sess.id, text):
+        if ev.type == "delta" and ev.text:
+            parts.append(ev.text)
+    return {"ok": True, "session_id": str(sess.id), "reply": "".join(parts).strip()}

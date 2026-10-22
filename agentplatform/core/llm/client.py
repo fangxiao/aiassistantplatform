@@ -118,8 +118,14 @@ class OpenAIClient:
                     if resp.status_code != 200:
                         body = (await resp.aread()).decode(errors="replace")[:300]
                         err_msg = f"HTTP {resp.status_code}: {body}"
-                        if idx < len(endpoints_to_try) - 1:
+                        if idx < len(attempts) - 1:
                             last_error = err_msg
+                            # hub 20261022-1140:429/502(rpm/quota)指数退避——
+                            # 立即重试必撞同一限流窗口,白烧重试机会
+                            if resp.status_code in (429, 502, 503):
+                                import asyncio as _a
+
+                                await _a.sleep(min(2.0 * (idx + 1), 8.0))
                             continue
                         yield StreamEvent(type="error", error=err_msg)
                         return
