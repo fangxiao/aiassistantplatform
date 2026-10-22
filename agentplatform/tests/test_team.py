@@ -73,3 +73,45 @@ class TestTeamDispatch:
     async def test_exclude_helper(self) -> None:
         ids = [team.TEAM_DISPATCH_TOOL_ID, "tool:echo"]
         assert team.exclude_from_sub_run(ids) == ["tool:echo"]
+
+
+class TestWebhookChannel:
+    """M49/设计 038-14:插件 webhook 通道(token 鉴权/稳定会话/回复)。"""
+
+    async def test_webhook_flow(self, session: AsyncSession, monkeypatch) -> None:
+        import json
+
+        from agentplatform.api.channel import plugin_webhook
+        from agentplatform.core.agent.loop import AgentEvent
+        from agentplatform.core.plugin.model import Plugin, PluginReviewStatus
+
+        p = Plugin(name=f"hook-{uuid.uuid4().hex[:6]}", version="1.0.0",
+                   manifest={}, status=__import__(
+                       "agentplatform.core.plugin.model", fromlist=["PluginStatus"]).PluginStatus.active,
+                   review_status=PluginReviewStatus.approved,
+                   access_token="tok-e2e-1", owner_id="dev-owner")
+        session.add(p)
+        await session.commit()
+
+        async def fake_stream(db, sid, text, **kw):
+            yield AgentEvent(type="delta", text=f"回声:{text}")
+
+        import agentplatform.core.chat.service as chat_service
+
+        monkeypatch.setattr(chat_service, "agent_stream_for_session", fake_stream)
+
+        out = await plugin_webhook(p.name, "tok-e2e-1", {"text": "你好", "user_key": "u1"}, session)
+        assert out["ok"] is True and out["reply"] == "回声:你好"
+
+        # 错 token → 404
+        from fastapi import HTTPException
+
+        try:
+            await plugin_webhook(p.name, "wrong", {"text": "x"}, session)
+            raise AssertionError("未拒")
+        except HTTPException as e:
+            assert e.status_code == 404
+
+        # 同 user_key 复用同一会话
+        out2 = await plugin_webhook(p.name, "tok-e2e-1", {"text": "再问", "user_key": "u1"}, session)
+        assert out2["session_id"] == out["session_id"]

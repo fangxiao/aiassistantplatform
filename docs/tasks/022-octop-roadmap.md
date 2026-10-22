@@ -49,7 +49,8 @@
 - [x] 13. ACP 出站 v1(设计 038):tool:acp_run(注册表第 21 项)→ claude -p 子进程;
       manifest 声明 acp_runners 白名单(三道闸门)+ 次数/超时/输出护栏;
       stdio 会话与权限弹窗透传留 v2
-- [ ] 14. 插件 channel kind
+- [x] 14. 插件 webhook 通道(设计 038-14):POST /channel/webhook/{plugin}/{token}
+      (白牌 token 鉴权可轮换,稳定 user_key 会话,同步回复;长连接通道并入 16)
 - [ ] 15. Connector 三模式骨架 + catalog.json
 - [ ] 16. IM 渠道扩面(按 gateway 模式评估钉钉/TG 至少一条打通);
       飞书个人机器人绑定(用户级 bot 凭证+按归属路由,用户裁决 20261022 进 M49)
