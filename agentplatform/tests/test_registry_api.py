@@ -38,6 +38,11 @@ class TestListEndpoints:
             "tool:image_gen",
             "tool:html_render",
             "tool:pdf_parse",
+            "tool:doc_view",        # M44
+            "tool:team_dispatch",   # M48
+            "tool:file_doc",        # M48.5
+            "tool:acp_run",         # M49
+            "tool:mcp_call",        # M49
             "tool:html_cleaner",
             "tool:kb_search",
             "tool:browser_action",

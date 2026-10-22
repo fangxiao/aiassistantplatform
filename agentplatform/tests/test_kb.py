@@ -568,24 +568,15 @@ async def test_api_from_text_and_can_write(session, client, dev_user, normal_use
     assert r4.status_code == 400 and "已收藏" in r4.text
 
 
-async def test_session_creation_default_shared_kb(session, client, dev_user, normal_user):
-    """新建会话默认挂载共享库(008 §11.3):public 可读即追加,不存在/不可读则跳过。"""
+async def test_session_creation_default_shared_kb_disabled(session, client, dev_user, normal_user):
+    """默认共享挂载已关闭(20261022 用户裁决):kb_shared_workspace_slug="" 时,
+    新会话不自动挂任何共享库;该行为由配置控制,重开 slug 即恢复(008 §11.3)。"""
     from agentplatform.config import settings
 
-    # 共享库不存在时不挂载
+    assert settings.kb_shared_workspace_slug == ""  # 契约:默认禁用
     r = await client.post("/api/chat/sessions", json={})
     assert r.status_code == 201, r.text
-    assert r.json()["mounted_kb_ids"] == []
-
-    await _make_kb(session, dev_user, slug=settings.kb_shared_workspace_slug, visibility="public")
-    # client 身份(user 角色)可读 public 共享库 → 默认挂载
-    r2 = await client.post("/api/chat/sessions", json={})
-    assert r2.status_code == 201, r2.text
-    assert len(r2.json()["mounted_kb_ids"]) == 1
-    # 显式挂载不重复
-    kb_id = r2.json()["mounted_kb_ids"][0]
-    r3 = await client.post("/api/chat/sessions", json={"mounted_kb_ids": [kb_id]})
-    assert r3.status_code == 201 and r3.json()["mounted_kb_ids"] == [kb_id]
+    assert r.json()["mounted_kb_ids"] == []  # 无自动挂载
 
 
 async def test_api_publish_and_registry_visible(session, client, session_user_dev):
