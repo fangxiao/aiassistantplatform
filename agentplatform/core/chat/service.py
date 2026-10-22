@@ -208,6 +208,22 @@ async def agent_stream_for_session(
     if (manifest or {}).get("team") and _team_mod.dispatch_depth() == 0:
         if _team_mod.TEAM_DISPATCH_TOOL_ID not in resource_ids:
             resource_ids = [*resource_ids, _team_mod.TEAM_DISPATCH_TOOL_ID]
+    # M51-3 三级开关:L2 作者级(manifest disabled)+ L3 会话级(preferences)
+    _tool_excludes: set[str] = set()
+    for _res in (manifest or {}).get("tools") or []:
+        if isinstance(_res, dict) and _res.get("disabled"):
+            _tid = _res.get("id")
+            if _tid:
+                _tool_excludes.add(_tid)
+    if sess.user_id:
+        from sqlalchemy import select as _sel2
+
+        from agentplatform.core.auth.model import User as _U2
+
+        _u2 = await session.scalar(_sel2(_U2).where(_U2.id == sess.user_id))
+        for _tid, _on in ((_u2.preferences or {}) if _u2 else {}).get("tool_toggles", {}).items():
+            if _on is False:
+                _tool_excludes.add(_tid)
     # M44/设计 027(hub 2013 修正):会话级 PDF 判定——只要会话历史里出现过 PDF
     # 附件(当轮或历史轮),后续追问轮同样下发 doc_view;无 PDF 会话不下发
     if any("pdf" in str(u).lower() for u in _session_doc_urls):
@@ -247,6 +263,7 @@ async def agent_stream_for_session(
         auto_continue_rounds=auto_continue_rounds,
         http_allowlist=(manifest or {}).get("http_allowlist"),  # 设计 029:插件级并集
         # M48/设计 034:插件钩子文件路径(loader 部署时写入插件根)
+        tool_excludes=_tool_excludes,
         plugin_hooks=(
             [str(_Path_home() / "installed_plugins" / plugin.name / h["path"])
              for h in ((manifest or {}).get("hooks") or []) if isinstance(h, dict) and h.get("path")]

@@ -8,7 +8,11 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class ResourceDef(BaseModel):
-    """插件自有 skill/tool 定义。"""
+    """插件自有 skill/tool 定义。
+
+    disabled(M51-3/Octop 三级开关·L2):作者声明该工具对本助手停用——
+    注册表仍登记(依赖解析不受影响),运行时不下发给模型。
+    """
 
     model_config = ConfigDict(populate_by_name=True)
 

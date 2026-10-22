@@ -550,3 +550,28 @@ class TestPluginHooks:
         await run_agent(session, fake, resource_ids=["tool:echo"], user_message="go")
         tool_msg = [m for m in fake.calls[1][0] if m.get("role") == "tool"][0]
         assert tool_msg["content"] == "HI"  # 无钩子:原样
+
+
+class TestToolExcludes:
+    """M51-3 三级开关:exclude 集合中的工具不下发(L3 会话级路径)。"""
+
+    async def test_excluded_tool_not_in_schema(self, session: AsyncSession) -> None:
+        await _register_echo(session)
+        fake = FakeClient([[_text("直接回答"), StreamEvent(type="done", message_id="m1")]])
+        await run_agent(
+            session, fake, resource_ids=["tool:echo"], user_message="hi",
+            tool_excludes={"tool:echo"},
+        )
+        _, tools = fake.calls[0]
+        assert tools is not None
+        assert not any(t["function"]["name"] == "tool__echo" for t in tools)
+
+    async def test_healthy_tool_still_included(self, session: AsyncSession) -> None:
+        await _register_echo(session)
+        fake = FakeClient([[_text("直接回答"), StreamEvent(type="done", message_id="m1")]])
+        await run_agent(
+            session, fake, resource_ids=["tool:echo"], user_message="hi",
+            tool_excludes={"tool:other"},
+        )
+        _, tools = fake.calls[0]
+        assert any(t["function"]["name"] == "tool__echo" for t in tools)

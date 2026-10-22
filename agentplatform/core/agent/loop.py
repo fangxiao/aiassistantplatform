@@ -179,6 +179,8 @@ async def run_agent(
     http_allowlist: list[str] | None = None,
     # 插件钩子文件路径(M48/设计 034):仅本插件会话生效,loop 内懒加载
     plugin_hooks: list[str] | None = None,
+    # 三级开关(M51-3)
+    tool_excludes: set[str] | None = None,
     owner_id: str | None = None,
     allowed_kb_ids: list[uuid.UUID] | None = None,
     memories: list[str] | None = None,
@@ -211,6 +213,7 @@ async def run_agent(
         auto_continue_rounds=auto_continue_rounds,
         http_allowlist=http_allowlist,
         plugin_hooks=plugin_hooks,
+        tool_excludes=tool_excludes,
         owner_id=owner_id,
         allowed_kb_ids=allowed_kb_ids,
         memories=memories,
@@ -326,6 +329,8 @@ async def stream_agent(
     http_allowlist: list[str] | None = None,
     # 插件钩子文件路径(M48/设计 034):仅本插件会话生效,loop 内懒加载
     plugin_hooks: list[str] | None = None,
+    # 三级开关(M51-3):运行时停用集合(L2 作者+L3 会话,chat 层合并)
+    tool_excludes: set[str] | None = None,
     owner_id: str | None = None,
     plugin_desc: str | None = None,
     allowed_kb_ids: list[uuid.UUID] | None = None,
@@ -351,7 +356,7 @@ async def stream_agent(
     allow_reasoning_fallback=False 时"仅思考无正文"直接报错(触发 M32 重试),
     而非把推理流当正文交付。
     """
-    tools = await build_tools(session, resource_ids, include_output_block=include_output_block)
+    tools = await build_tools(session, resource_ids, include_output_block=include_output_block, exclude=tool_excludes)
     resources: dict[str, SkillTool] = {}
     for rid in resource_ids:
         row = await resolve(session, rid)
