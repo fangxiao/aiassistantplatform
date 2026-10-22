@@ -279,3 +279,25 @@ class TestSseHeartbeat:
             out.append(chunk)
         assert any(c.startswith(": ping") for c in out)
         assert len([c for c in out if "delta" in c]) == 1  # 真实事件不被吞
+
+
+class TestSessionQueueLock:
+    """M51-1/Octop steer:同会话并发消息排队(锁串行化),不并发写。"""
+
+    async def test_lock_serializes(self) -> None:
+        import asyncio
+
+        from agentplatform.core.agent.steer import session_lock
+
+        lock = session_lock("sess-queue-test")
+        order: list[str] = []
+
+        async def worker(name: str, delay: float):
+            async with session_lock("sess-queue-test"):
+                order.append(f"{name}:start")
+                await asyncio.sleep(delay)
+                order.append(f"{name}:end")
+
+        await asyncio.gather(worker("a", 0.15), worker("b", 0.05))
+        # 串行:b 必须等 a 完整结束才开始
+        assert order == ["a:start", "a:end", "b:start", "b:end"]

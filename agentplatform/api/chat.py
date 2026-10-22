@@ -655,14 +655,25 @@ async def send_message(
                 detail={"code": "validation_error", "message": "单张图片不能超过 5MB"},
             )
 
+    # M51-1/Octop steer:会话单飞锁——生成期间新消息在此排队等待,
+    # 前一流结束(含取消/异常)自动放行本请求续答,而非并发写同会话
+    from agentplatform.core.agent.steer import session_lock as _sess_lock
+
+    lock = _sess_lock(str(sid))
+    await lock.acquire()
+
     async def event_stream():
         agent_events = agent_stream_for_session(
             session, sid, payload.content, images=payload.images, docs=payload.docs
         )
-        async for chunk in _with_sse_heartbeat_agen(
-            _checkpointed_agent_sse(session, sid, agent_events, title_source=payload.content)
-        ):
-            yield chunk
+        try:
+            async for chunk in _with_sse_heartbeat_agen(
+                _checkpointed_agent_sse(session, sid, agent_events, title_source=payload.content)
+            ):
+                yield chunk
+        finally:
+            if lock.locked():
+                lock.release()
 
     return StreamingResponse(event_stream(), media_type="text/event-stream")
 
