@@ -60,6 +60,8 @@ export default {
 
 ## 5. 后续(v2+)
 
-- React 外部注入(消除插件重复打包框架);
+- ~~React 外部注入~~ **已于 M51-2 落地**:宿主经 `window.__AP_REACT__` 暴露
+  React 客户端引用(SharedReactBridge,layout 全局挂载),插件渲染器内
+  `const React = window.__AP_REACT__` 即用,免自打包;
 - manifest.json 渲染器绑定校验(v1 仅约定,发现用);
 - ui_files 二进制资产(图标)与 CLI 打包辅助。

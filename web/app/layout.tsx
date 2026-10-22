@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 
 import "./globals.css";
+import { SharedReactBridge } from "../components/SharedReactBridge";
 
 export const metadata: Metadata = {
   title: "agentplatform",
@@ -12,7 +13,10 @@ export default function RootLayout({
 }: Readonly<{ children: React.ReactNode }>) {
   return (
     <html lang="zh-CN">
-      <body>{children}</body>
+      <body>
+        <SharedReactBridge />
+        {children}
+      </body>
     </html>
   );
 }

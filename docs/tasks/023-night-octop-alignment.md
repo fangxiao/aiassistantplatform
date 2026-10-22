@@ -8,7 +8,7 @@
 
 - [x] 1. steer 排队续跑 v2(会话锁串行化,流结束/取消自动放行排队请求):生成期间再发消息 → 会话锁排队 → 当前轮完自动续答
       (session_lock 已预埋 steer.py,接线 chat 发送端 + 前端排队态提示)
-- [ ] 2. 渲染器 React 外部注入 v2:web 注入 window.__AP_REACT__/__AP_JSX__,
+- [x] 2. 渲染器 React 外部注入 v2(SharedReactBridge→window.__AP_REACT__,设计 028 契约更新):web 注入 window.__AP_REACT__/__AP_JSX__,
       插件声明 `ui.react: "shared"` 时 externals 共享;文档契约更新
 - [ ] 3. 插件三级开关:plugin.yaml 工具级 disabled + 会话级 assistant→tool 开关
       (运行时合并:全局 registry 有无 × 助手声明 × 工具禁用;下一轮生效)
