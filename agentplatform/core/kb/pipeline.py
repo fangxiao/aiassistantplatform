@@ -110,6 +110,8 @@ def parse_document(mime: str, path: Path) -> str:
         return _docx_to_text(path)
     if mime == "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet":
         return _xlsx_to_text(path)
+    if mime == "application/vnd.openxmlformats-officedocument.presentationml.presentation":
+        return _pptx_to_text(path)  # M49-19:PPT 幻灯片文本(备注并入)
     if mime in ("text/markdown", "text/plain"):
         return path.read_text(encoding="utf-8", errors="replace")
     if mime == "text/html":
@@ -342,3 +344,25 @@ async def retry_document(db: AsyncSession, doc: KbDocument) -> bool:
     await db.commit()
     enqueue_document(doc.id)
     return True
+
+
+def _pptx_to_text(path: Path) -> str:
+    """PPT .pptx 提取(M49-19):每页文本框按行拼接,讲者备注随页并入。"""
+    from pptx import Presentation  # type: ignore[import-not-found]
+
+    prs = Presentation(str(path))
+    out: list[str] = []
+    for i, slide in enumerate(prs.slides, 1):
+        lines = [f"[第 {i} 页]"]
+        for shape in slide.shapes:
+            if shape.has_text_frame:
+                for para in shape.text_frame.paragraphs:
+                    t = "".join(run.text for run in para.runs).strip()
+                    if t:
+                        lines.append(t)
+        if slide.has_notes_slide and slide.notes_slide.notes_text_frame:
+            note = slide.notes_slide.notes_text_frame.text.strip()
+            if note:
+                lines.append(f"(备注:{note})")
+        out.append("\n".join(lines))
+    return "\n\n".join(out)

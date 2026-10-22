@@ -254,7 +254,7 @@ async def upload_image(
             "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         )
         or (file.filename or "").lower().endswith(
-            (".pdf", ".md", ".markdown", ".txt", ".docx", ".xlsx")
+            (".pdf", ".md", ".markdown", ".txt", ".docx", ".xlsx", ".pptx")
         )
     )
     if not allowed:
@@ -413,6 +413,7 @@ async def ingest_to_kb(
             "application/pdf": ".pdf",
             "application/vnd.openxmlformats-officedocument.wordprocessingml.document": ".docx",
             "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": ".xlsx",
+            "application/vnd.openxmlformats-officedocument.presentationml.presentation": ".pptx",
             "text/markdown": ".md",
             "text/plain": ".txt",
         }

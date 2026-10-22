@@ -31,6 +31,7 @@ ALLOWED_MIME = {
     "pdf": "application/pdf",
     "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    "pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
 }
 # 文本直存(设计 008 §11):from-text 接口的合法 mime,html 由 pipeline 去标签
 ALLOWED_TEXT_MIME = {"text/markdown", "text/plain", "text/html"}
