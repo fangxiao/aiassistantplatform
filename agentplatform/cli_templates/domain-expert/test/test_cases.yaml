@@ -1,0 +1,7 @@
+# 领域专家模板 · 最小冒烟用例(M48/设计 036)
+# init 后 agentplatform test . 执行;替换 {plugin_name} 后生效
+cases:
+  - name: 人格注入冒烟
+    user_input: 你是谁,能做什么?
+    expect_contains:
+      - "专家"
