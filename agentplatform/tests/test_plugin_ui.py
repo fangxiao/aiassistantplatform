@@ -159,3 +159,29 @@ class TestPersonalSpace:
         with pytest.raises(HTTPException) as ei:
             await save_message_as_doc(SaveMessageIn(session_id=s.id, message_id=m.id), session, u)
         assert ei.value.status_code == 400
+
+
+class TestFileDocTool:
+    """M48.5 二期:tool:file_doc 文件产出(扩展名校验/路径拒斥/落盘归档)。"""
+
+    async def test_rejects_path_and_bad_ext(self) -> None:
+        import json as _json
+
+        from agentplatform.core.agent.file_doc import run as fd_run
+
+        out = _json.loads(await fd_run({"filename": "../evil.md", "content": "x"}, user_id="u"))
+        assert out["ok"] is False
+        out2 = _json.loads(await fd_run({"filename": "a.exe", "content": "x"}, user_id="u"))
+        assert out2["ok"] is False
+
+    async def test_writes_and_registers(self, session: AsyncSession) -> None:
+        import json as _json
+        from pathlib import Path
+
+        from agentplatform.core.agent.file_doc import run as fd_run
+
+        u = await create_user(session, f"fd-{uuid.uuid4()}@t.dev", "p", UserRole.user)
+        out = _json.loads(
+            await fd_run({"filename": "议案.md", "content": "# 议案\n正文", "title": "合作议案"}, user_id=str(u.id))
+        )
+        assert out["ok"] is True and Path(out["path"]).read_text(encoding="utf-8").startswith("# 议案")

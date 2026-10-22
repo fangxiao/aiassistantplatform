@@ -3,7 +3,7 @@
 /** 个人工作空间面板(M48.5/设计 037 一期):容量条 + 助手生成的产出物。 */
 
 import React, { useEffect, useState } from "react";
-import { API_BASE, apiGet } from "../../lib/api/client";
+import { API_BASE, apiGet, apiPost } from "../../lib/api/client";
 
 interface GeneratedItem {
   id: string;
@@ -59,16 +59,32 @@ export function SpacePanel() {
               <span className="truncate text-slate-700">
                 {g.kind === "doc" ? "📄" : g.kind === "image" ? "🖼" : "🌐"} {g.title}
               </span>
-              {g.url && (
-                <a
-                  href={`${API_BASE.replace(/\/api$/, "")}${g.url}`}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="shrink-0 text-indigo-500 hover:underline"
-                >
-                  打开
-                </a>
-              )}
+              <span className="flex shrink-0 items-center gap-2">
+                {(g.kind === "doc" || g.kind === "html") && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      apiPost(`/files/artifacts/${g.id}/ingest`, {})
+                        .then(() => alert("已转存个人知识库,后续会话可自动检索"))
+                        .catch((e) => alert(`转存失败: ${e instanceof Error ? e.message : e}`));
+                    }}
+                    className="text-[10px] text-emerald-600 hover:underline"
+                    title="沉淀为知识:入个人库后随会话自动挂载检索(M48.5 二期)"
+                  >
+                    转存知识库
+                  </button>
+                )}
+                {g.url && (
+                  <a
+                    href={`${API_BASE.replace(/\/api$/, "")}${g.url}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-indigo-500 hover:underline"
+                  >
+                    打开
+                  </a>
+                )}
+              </span>
             </li>
           ))}
         </ul>

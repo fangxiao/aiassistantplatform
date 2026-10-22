@@ -566,3 +566,61 @@ async def my_space(
             for a in docs
         ],
     }
+
+
+@router.post("/artifacts/{artifact_id}/ingest")
+async def ingest_artifact_to_kb(
+    artifact_id: uuid.UUID,
+    db: AsyncSession = Depends(get_session),
+    user: User = Depends(get_current_user),
+) -> dict:
+    """产出物转存个人知识库(M48.5 二期):doc/html 文本入库,随个人默认库自动挂载。
+
+    闭环:对话产出物 → 沉淀为知识 → 会话自动检索(hub 20261022-1007 联动诉求)。
+    """
+    from sqlalchemy import select as _sel
+
+    from agentplatform.core.artifacts.model import Artifact
+    from agentplatform.core.kb import service as kb_service
+    from agentplatform.core.kb.pipeline import parse_document
+
+    art = await db.get(Artifact, artifact_id)
+    if art is None or str(art.user_id) != str(user.id) or not art.path:
+        raise HTTPException(status_code=404, detail={"message": "交付物不存在"})
+    local = Path(art.path)
+    if not local.is_file():
+        raise HTTPException(status_code=404, detail={"message": "文件已不存在"})
+    if art.kind not in ("doc", "html"):
+        raise HTTPException(status_code=400, detail={"message": "仅文档类产出物可转存(doc/html)"})
+
+    from agentplatform.core.kb import service as kb_service
+
+    text = parse_document("text/html" if art.kind == "html" else "text/markdown", local) or ""
+    # 个人默认库惰性建(与 /{file_id}/ingest 同款语义)
+    from sqlalchemy import select as _s2
+
+    from agentplatform.core.kb.model import KbVisibility, KnowledgeBase
+
+    kb = (
+        await db.scalars(
+            _s2(KnowledgeBase).where(
+                KnowledgeBase.owner_id == str(user.id),
+                KnowledgeBase.personal_default.is_(True),
+            )
+        )
+    ).first()
+    if kb is None:
+        kb = KnowledgeBase(
+            name="我的知识库", slug=f"kb-mine-{uuid.uuid4().hex[:8]}",
+            visibility=KbVisibility.private, owner_id=str(user.id),
+            description="我的个人知识库(随对话自动挂载,可关闭)", personal_default=True,
+        )
+        db.add(kb)
+        await db.flush()
+    await kb_service.add_document_from_text(
+        db, kb, user,
+        title=art.title or local.name, content=text,
+        source={"app": "personal_space", "artifact_id": str(art.id)},
+    )
+    await db.commit()
+    return {"ok": True, "kb_id": str(kb.id), "kb_name": kb.name}
