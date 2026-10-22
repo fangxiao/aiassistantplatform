@@ -217,16 +217,11 @@ export function SessionDrawer({
                       >
                         <span className="text-base">{getAssistantIcon(a.display_name || a.name, a.id)}</span>
                         <div className="overflow-hidden flex-1">
+                          {/* 20261022 用户裁决:助手对用户只显示中文名,技术名/版本/model 是噪音 */}
                           <div className="font-medium truncate">{a.display_name || a.name}</div>
-                          <div className="text-[10px] text-slate-400 truncate mt-0.5 flex items-center gap-1">
-                            <span className="font-mono text-[9px] text-slate-400">({a.name})</span>
-                            {a.description && (
-                              <>
-                                <span>·</span>
-                                <span className="truncate">{a.description}</span>
-                              </>
-                            )}
-                          </div>
+                          {a.description && (
+                            <div className="text-[10px] text-slate-400 truncate mt-0.5">{a.description}</div>
+                          )}
                         </div>
                       </button>
                     ))}

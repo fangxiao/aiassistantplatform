@@ -151,12 +151,8 @@ export default function AssistantsPage() {
                           {item.display_name || item.name}
                         </h3>
                         <div className="flex items-center gap-1.5 mt-0.5">
-                          <span className="font-mono text-[10px] text-slate-400">
-                            {item.name}
-                          </span>
-                          <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-600">
-                            v{item.version}
-                          </span>
+                          {/* 20261022 用户裁决:普通用户只看中文名;技术名/版本/model 移除。
+                              审批徽标保留(owner/admin 才见未过审项) */}
                           {item.review_status === "pending_review" && (
                             <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 border border-amber-200">
                               待审核
@@ -170,11 +166,6 @@ export default function AssistantsPage() {
                         </div>
                       </div>
                     </div>
-                    {item.model && (
-                      <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-medium text-emerald-700 border border-emerald-100">
-                        {item.model}
-                      </span>
-                    )}
                   </div>
 
                   <p className="mt-3 text-xs leading-relaxed text-slate-600 line-clamp-3">

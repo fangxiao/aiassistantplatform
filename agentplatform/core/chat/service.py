@@ -122,8 +122,9 @@ async def agent_stream_for_session(
 
     plugin = await get_plugin(session, sess.plugin_id) if sess.plugin_id else None
     manifest = (plugin.manifest or {}) if plugin else None
-    # 模型优先级(T18.19):会话覆盖 > 助手声明 > 平台默认(auto)
-    model = sess.model_override or (manifest or {}).get("model")
+    # 模型优先级(20261022 用户裁决:助手不再单独设置 model):会话覆盖 > 平台默认(auto)
+    # manifest.model 字段保留兼容但运行时忽略——所有助手与平台同模型
+    model = sess.model_override
     # 截断自动续写轮数(设计 025):助手声明 > 平台默认,统一受 cap 钳制
     from agentplatform.config import settings as _ac_settings
 
