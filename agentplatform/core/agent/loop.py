@@ -8,6 +8,7 @@ skill 执行嵌套一次 LLM 调用(002 §5.3 简单 skill)。
 """
 
 import asyncio
+from pathlib import Path
 import json
 import uuid
 from collections.abc import AsyncIterator
@@ -171,6 +172,8 @@ async def run_agent(
     auto_continue_rounds: int = 0,
     # 插件级 http 白名单(设计 029):与全局并集,经 contextvar 注入 http_action
     http_allowlist: list[str] | None = None,
+    # 插件钩子文件路径(M48/设计 034):仅本插件会话生效,loop 内懒加载
+    plugin_hooks: list[str] | None = None,
     owner_id: str | None = None,
     allowed_kb_ids: list[uuid.UUID] | None = None,
     memories: list[str] | None = None,
@@ -202,6 +205,7 @@ async def run_agent(
         max_iterations=max_iterations,
         auto_continue_rounds=auto_continue_rounds,
         http_allowlist=http_allowlist,
+        plugin_hooks=plugin_hooks,
         owner_id=owner_id,
         allowed_kb_ids=allowed_kb_ids,
         memories=memories,
@@ -263,6 +267,46 @@ async def _drain_until_done(task: asyncio.Task, q: asyncio.Queue):
         while not q.empty():
             yield q.get_nowait()
 
+async def _load_plugin_hook_modules(hook_paths: list[str] | None):
+    """加载插件钩子模块(M48/设计 034):文件路径 → module;逐个容错,坏钩子跳过。"""
+    import importlib.util
+
+    mods = []
+    for hp in hook_paths or []:
+        try:
+            p = Path(str(hp))
+            if not p.is_file():
+                continue
+            spec = importlib.util.spec_from_file_location(f"plugin_hook_{p.stem}_{id(p)}", str(p))
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            mods.append(mod)
+        except Exception:  # noqa: BLE001 钩子加载失败不阻塞会话
+            continue
+    return mods
+
+
+async def _apply_plugin_hooks(
+    mods: list, point: str, ctx: dict, *args
+):
+    """应用插件钩子(仅本插件会话):返回链式处理结果;单钩子异常跳过。"""
+    value = args[0] if args else None
+    for mod in mods:
+        fn = getattr(mod, point, None)
+        if fn is None:
+            continue
+        try:
+            import inspect
+
+            if inspect.iscoroutinefunction(fn):
+                value = await fn(value, *(args[1:]), ctx)
+            else:
+                value = fn(value, *(args[1:]), ctx)
+        except Exception:  # noqa: BLE001 单钩子失败不阻塞链路
+            continue
+    return value
+
+
 async def stream_agent(
     session: AsyncSession,
     llm_client: object,
@@ -275,6 +319,8 @@ async def stream_agent(
     auto_continue_rounds: int = 0,
     # 插件级 http 白名单(设计 029):与全局并集,经 contextvar 注入 http_action
     http_allowlist: list[str] | None = None,
+    # 插件钩子文件路径(M48/设计 034):仅本插件会话生效,loop 内懒加载
+    plugin_hooks: list[str] | None = None,
     owner_id: str | None = None,
     plugin_desc: str | None = None,
     allowed_kb_ids: list[uuid.UUID] | None = None,
@@ -599,6 +645,8 @@ async def stream_agent(
     from agentplatform.core.agent.http_action import set_extra_allowlist as _set_extra_allow
 
     _set_extra_allow(http_allowlist)
+    # M48/设计 034:加载本插件钩子模块(路径由 chat 层从 manifest.hooks 解析)
+    plugin_hook_mods = await _load_plugin_hook_modules(plugin_hooks)
     # 设计 024 L1.5 簿记:每轮工具消息在 messages 中的索引;只原地改写不增删
     tool_msg_rounds: list[list[int]] = []
     aged_tool_indices: set[int] = set()
@@ -641,6 +689,13 @@ async def stream_agent(
             return
         except Exception:  # noqa: BLE001 拦截器失败不阻断
             pass
+        # M48/设计 034:插件钩子(平台拦截器之后;仅本插件会话,坏钩子跳过)
+        if plugin_hook_mods:
+            messages = await _apply_plugin_hooks(
+                plugin_hook_mods, "before_llm",
+                {"session_id": chat_session_id or "", "user_id": owner_id or ""},
+                messages,
+            )
 
         round_usage = 0
         async for e in _stream(llm_client, messages, tools):
@@ -932,6 +987,13 @@ async def stream_agent(
                         # (20260928 断流事故日志证据:Task exception was never retrieved)
                         if not exec_task.done():
                             exec_task.cancel()
+                    # M48/设计 034:插件 after_tool 钩子(字符串结果链式加工)
+                    if plugin_hook_mods and isinstance(result, str):
+                        result = await _apply_plugin_hooks(
+                            plugin_hook_mods, "after_tool",
+                            {"session_id": chat_session_id or "", "user_id": owner_id or ""},
+                            result, norm_name,
+                        )
                     # M44/设计 027:doc_view 的 dict 结果即刻转摘要文本——base64 不得
                     # 流入 result(后续 produced_urls 扫描/压缩/落 trace 全是文本路径),
                     # 图像由轮末统一注入为多模态消息

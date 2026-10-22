@@ -32,7 +32,7 @@
 
 ## M48 · 多智能体与插件表达力(P1 大件)
 
-- [ ] 10. 插件 hook kind:AgentMiddleware(before/after model)注册与挂载
+- [x] 10. 插件 hook kind:plugin.yaml hooks 声明,before_llm/after_tool 会话级生效(设计 034)
 - [ ] 11. 团队多智能体:kind=team 协调者+编制 manifest+异步派工+房间流式
 - [ ] 12. 专家即文件包:助手模板目录规范(人格/技能/引导)+发布快照
 

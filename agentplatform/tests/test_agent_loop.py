@@ -506,3 +506,47 @@ class TestAutoContinue:
         )
         assert len(fake.calls) == 3  # 1 + 2 次续写,额度耗尽即停
         assert result.text.count("段") == 3
+
+
+class TestPluginHooks:
+    """M48/设计 034:插件钩子仅本插件会话生效,before_llm/after_tool 链式加工。"""
+
+    @staticmethod
+    def _call(name: str, arguments: str) -> StreamEvent:
+        return StreamEvent(type="tool_call", tool_call=ToolCall(id="c1", name=name, arguments=arguments))
+
+    @staticmethod
+    def _done(mid: str) -> StreamEvent:
+        return StreamEvent(type="done", message_id=mid)
+
+    async def test_before_llm_and_after_tool(self, session: AsyncSession) -> None:
+        await _register_echo(session)
+        hook = "agentplatform/tests/fixtures/hook_demo.py"
+        fake = FakeClient(
+            [
+                [self._call('tool:echo', '{"text": "hi"}'), self._done("m1")],
+                [_text("完成"), self._done("m2")],
+            ]
+        )
+        result = await run_agent(
+            session, fake, resource_ids=["tool:echo"], user_message="go",
+            plugin_hooks=[hook],
+        )
+        # before_llm:第二次 LLM 调用消息末尾有钩子标记
+        msgs = fake.calls[1][0]
+        assert msgs[-1]["content"] == "(钩子标记)"
+        # after_tool:工具结果被加工
+        tool_msg = [m for m in msgs if m.get("role") == "tool"][0]
+        assert tool_msg["content"].startswith("[hooked:tool:echo]")
+
+    async def test_no_hooks_unchanged(self, session: AsyncSession) -> None:
+        await _register_echo(session)
+        fake = FakeClient(
+            [
+                [self._call('tool:echo', '{"text": "hi"}'), self._done("m1")],
+                [_text("完成"), self._done("m2")],
+            ]
+        )
+        await run_agent(session, fake, resource_ids=["tool:echo"], user_message="go")
+        tool_msg = [m for m in fake.calls[1][0] if m.get("role") == "tool"][0]
+        assert tool_msg["content"] == "HI"  # 无钩子:原样

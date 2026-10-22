@@ -221,6 +221,12 @@ async def agent_stream_for_session(
         history=prior,
         auto_continue_rounds=auto_continue_rounds,
         http_allowlist=(manifest or {}).get("http_allowlist"),  # 设计 029:插件级并集
+        # M48/设计 034:插件钩子文件路径(loader 部署时写入插件根)
+        plugin_hooks=(
+            [str(_Path_home() / "installed_plugins" / plugin.name / h["path"])
+             for h in ((manifest or {}).get("hooks") or []) if isinstance(h, dict) and h.get("path")]
+            if plugin else None
+        ),
         owner_id=str(sess.user_id) if sess.user_id else None,
         plugin_desc=(plugin.manifest or {}).get("description") if plugin else None,
         display_name=(plugin.manifest or {}).get("display_name") if plugin else None,

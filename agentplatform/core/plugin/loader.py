@@ -104,7 +104,7 @@ async def deploy_plugin(
     from agentplatform.core.plugin.env import get_plugin_data_dir
 
     get_plugin_data_dir(manifest.name)
-    _write_plugin_ui_files(manifest.name, manifest.ui_files)
+    _write_plugin_ui_files(manifest.name, [*manifest.ui_files, *manifest.hooks])
     return plugin
 
 

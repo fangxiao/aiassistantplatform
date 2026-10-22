@@ -75,6 +75,9 @@ class PluginManifest(BaseModel):
     ui: PluginUI | None = None
     # 部署随包的 UI 产物(相对插件根路径 + 文本内容;v1 不收二进制)
     ui_files: list[UiFile] = []
+    # 插件钩子(M48/设计 034,Octop 吸收·hook kind):hooks/<name>.py,可选实现
+    # async before_llm(messages, ctx) / after_tool(tool_id, result, ctx);仅本插件会话生效
+    hooks: list[UiFile] = []
     # 插件级 http_request 域名白名单(设计 029/hub 1834):精确 host,禁通配符
     # 与 IP;与全局 allowlist 并集生效,SSRF 防御不变;随发布审批一并被审
     http_allowlist: list[str] = []
