@@ -22,6 +22,7 @@ import uuid
 from datetime import UTC, datetime
 
 from sqlalchemy import delete as _delete
+from sqlalchemy import text as _sa_text
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -240,7 +241,7 @@ async def list_plugin_docs(
     stmt = _scoped(plugin, collection, None)
     stmt = _apply_filters(stmt, filters)
     if order_by:
-        stmt = stmt.order_by(text(f"data->>'{order_by}'"))
+        stmt = stmt.order_by(_sa_text(f"data->>'{order_by}'"))
     else:
         stmt = stmt.order_by(PluginData.updated_at.desc())
     rows = await db.scalars(stmt.limit(max(1, min(limit, 500))))
