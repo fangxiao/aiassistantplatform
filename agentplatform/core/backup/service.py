@@ -63,15 +63,19 @@ async def create_backup(*, include_uploads: bool = True) -> dict:
         url.database,
     ]
     env = {"PGPASSWORD": url.password or "", "PATH": "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"}
-    proc = await asyncio.create_subprocess_exec(
-        *dump_cmd,
-        env=env,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.STDOUT,
-    )
-    _, out = await proc.communicate()
-    if proc.returncode != 0:
-        raise RuntimeError(f"pg_dump 失败: {out.decode()[:300]}")
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *dump_cmd,
+            env=env,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT,
+        )
+        _, out = await proc.communicate()
+        if proc.returncode != 0:
+            raise RuntimeError(f"pg_dump 失败: {out.decode()[:300]}")
+    except FileNotFoundError:
+        # pg_dump 客户端不在(api 容器精简镜像):降级 SQLAlchemy 逻辑转储
+        await _sql_dump_fallback(db_file)
 
     # 数据目录(uploads 含 kb 原始文档)
     data_root = Path.home() / ".agentplatform"
@@ -96,6 +100,47 @@ async def create_backup(*, include_uploads: bool = True) -> dict:
     _manifest_path(backup_id).write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
     _prune_old()
     return manifest
+
+
+async def _sql_dump_fallback(target: Path) -> None:
+    """pg_dump 缺失时的降级:逐表 SELECT→INSERT 语句(SQL 文本,.dump 后缀仍用)。
+
+    适用小规模数据(<100MB);大规模建议宿主机/DB 容器直跑 pg_dump(SOP 见
+    docs/deployment.md)。仅备份业务表(排除 alembic_version 之外的系统对象)。
+    """
+    from sqlalchemy import text
+
+    from agentplatform.core.db.engine import SessionLocal
+
+    lines = ["-- agentplatform fallback SQL dump (pg_dump unavailable)", "BEGIN;"]
+    async with SessionLocal() as db:
+        tables = [
+            r[0]
+            for r in (
+                await db.execute(
+                    text("SELECT tablename FROM pg_tables WHERE schemaname='public' ORDER BY tablename")
+                )
+            )
+        ]
+        for t in tables:
+            rows = (await db.execute(text(f'SELECT * FROM "{t}"'))).mappings().all()
+            for row in rows:
+                cols = ", ".join(f'"{c}"' for c in row.keys())
+                vals = ", ".join(_sql_literal(v) for v in row.values())
+                lines.append(f'INSERT INTO "{t}" ({cols}) VALUES ({vals});')
+    lines.append("COMMIT;")
+    target.write_text("\n".join(lines), encoding="utf-8")
+
+
+def _sql_literal(v) -> str:
+    if v is None:
+        return "NULL"
+    if isinstance(v, (int, float)):
+        return str(v)
+    if isinstance(v, bool):
+        return "TRUE" if v else "FALSE"
+    s = str(v)
+    return "'" + s.replace("'", "''").replace("\\", "\\\\") + "'"
 
 
 def _platform_revision() -> str:
