@@ -183,6 +183,14 @@ async def agent_stream_for_session(
         resource_ids = [*resource_ids, NOTIFY_TOOL_ID]
     if HTTP_ACTION_TOOL_ID not in resource_ids:
         resource_ids = [*resource_ids, HTTP_ACTION_TOOL_ID]
+    # M48/设计 035:团队编制——协调者声明 team 时注入派发工具并下发编制;
+    # 子运行(depth>0)不再注入,深度恒为 1 防递归
+    from agentplatform.core.agent import team as _team_mod
+
+    _team_mod.set_team_roster((manifest or {}).get("team") or [])
+    if (manifest or {}).get("team") and _team_mod.dispatch_depth() == 0:
+        if _team_mod.TEAM_DISPATCH_TOOL_ID not in resource_ids:
+            resource_ids = [*resource_ids, _team_mod.TEAM_DISPATCH_TOOL_ID]
     # M44/设计 027(hub 2013 修正):会话级 PDF 判定——只要会话历史里出现过 PDF
     # 附件(当轮或历史轮),后续追问轮同样下发 doc_view;无 PDF 会话不下发
     if any("pdf" in str(u).lower() for u in _session_doc_urls):

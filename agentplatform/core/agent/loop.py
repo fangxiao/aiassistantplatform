@@ -45,6 +45,7 @@ from agentplatform.core.agent.notify_tool import run as notify_run
 from agentplatform.core.agent.doc_view import DOC_VIEW_TOOL_ID
 from agentplatform.core.agent.doc_view import run as doc_view_run
 from agentplatform.core.agent.steer import stop_requested
+from agentplatform.core.agent.team import TEAM_DISPATCH_TOOL_ID
 from agentplatform.core.agent.web_search import WEB_SEARCH_TOOL_ID
 from agentplatform.core.agent.web_search import run as web_search_run
 from agentplatform.core.kb.search_tool import KB_SEARCH_TOOL_ID, run_kb_search
@@ -533,6 +534,11 @@ async def stream_agent(
             if resource.id == WEB_SEARCH_TOOL_ID:
                 # 联网搜索:无 DB 依赖,纯网络调用(M15 P1)
                 return await web_search_run(args)
+            if resource.id == TEAM_DISPATCH_TOOL_ID:
+                # M48/设计 035:团队派发——成员子会话完整管线,结果 JSON 回填
+                from agentplatform.core.agent import team as _team
+
+                return await _team.run(session, args, user_id=owner_id)
             if resource.id == DOC_VIEW_TOOL_ID:
                 # PDF 页面渲染(M44/设计 027):返回 dict(图像不进工具结果字符串,
                 # 由轮末注入为多模态消息——base64 进 LLM 文本上下文是事故)

@@ -78,6 +78,9 @@ class PluginManifest(BaseModel):
     # 插件钩子(M48/设计 034,Octop 吸收·hook kind):hooks/<name>.py,可选实现
     # async before_llm(messages, ctx) / after_tool(tool_id, result, ctx);仅本插件会话生效
     hooks: list[UiFile] = []
+    # 团队编制(M48/设计 035):协调者可派发的成员助手 name 列表;
+    # 随发布审批被审;运行时校验成员过审+激活
+    team: list[str] = []
     # 插件级 http_request 域名白名单(设计 029/hub 1834):精确 host,禁通配符
     # 与 IP;与全局 allowlist 并集生效,SSRF 防御不变;随发布审批一并被审
     http_allowlist: list[str] = []
