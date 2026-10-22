@@ -9,11 +9,11 @@
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from agentplatform.core.auth.dependencies import require_admin
+from agentplatform.core.auth.dependencies import get_current_user, require_admin
 from agentplatform.core.auth.model import User
 from agentplatform.core.channel import feishu as feishu_channel
 from agentplatform.core.channel.model import FeishuBot
@@ -191,3 +191,94 @@ async def plugin_webhook(
         if ev.type == "delta" and ev.text:
             parts.append(ev.text)
     return {"ok": True, "session_id": str(sess.id), "reply": "".join(parts).strip()}
+
+
+# ── M51-8 个人飞书机器人(Octop 用户自绑 bot 吸收·骨架) ──────────────────────
+# 凭证 CRUD 对登录用户开放(每人最多 2 个 bot);回调事件按 bot.owner_user_id
+# 路由到该用户会话。真实回调联调待飞书应用凭证(设计 038-16),本骨架含
+# 单测(mock 事件载荷路由)。
+
+
+class PersonalBotIn(BaseModel):
+    name: str = Field(min_length=1, max_length=40)
+    app_id: str = Field(min_length=5, max_length=64)
+    app_secret: str = Field(min_length=8, max_length=128)
+    allowed_plugins: list[str] | None = None
+
+
+@router.get("/feishu/my-bots")
+async def my_bots(
+    session: AsyncSession = Depends(get_db_session),
+    user: User = Depends(get_current_user),
+) -> dict:
+    rows = await session.scalars(
+        select(FeishuBot).where(FeishuBot.owner_user_id == str(user.id))
+    )
+    return {
+        "bots": [
+            {"id": str(b.id), "name": b.name, "app_id": b.app_id,
+             "allowed_plugins": b.allowed_plugins, "enabled": b.enabled}
+            for b in rows
+        ]
+    }
+
+
+@router.post("/feishu/my-bots", status_code=201)
+async def create_my_bot(
+    payload: PersonalBotIn,
+    session: AsyncSession = Depends(get_db_session),
+    user: User = Depends(get_current_user),
+) -> dict:
+    """绑定个人飞书机器人(≤2 个/用户;凭证 Fernet 加密;回调路由到本人会话)。"""
+    mine = (
+        await session.scalars(
+            select(FeishuBot).where(FeishuBot.owner_user_id == str(user.id))
+        )
+    ).all()
+    if len(mine) >= 2:
+        raise HTTPException(status_code=400, detail={"message": "每人至多绑定 2 个机器人"})
+    exists = await session.scalar(select(FeishuBot).where(FeishuBot.app_id == payload.app_id))
+    if exists is not None:
+        raise HTTPException(status_code=409, detail={"message": f"app_id 已被绑定: {payload.app_id}"})
+    row = FeishuBot(
+        name=payload.name,
+        app_id=payload.app_id,
+        app_secret_enc=encrypt(payload.app_secret),
+        allowed_plugins=payload.allowed_plugins or None,
+        enabled=True,
+        owner_user_id=str(user.id),
+    )
+    session.add(row)
+    await session.commit()
+    return {"id": str(row.id), "name": row.name, "app_id": row.app_id}
+
+
+@router.delete("/feishu/my-bots/{bot_id}")
+async def delete_my_bot(
+    bot_id: uuid.UUID,
+    session: AsyncSession = Depends(get_db_session),
+    user: User = Depends(get_current_user),
+) -> dict:
+    row = await session.get(FeishuBot, bot_id)
+    if row is None or row.owner_user_id != str(user.id):
+        raise HTTPException(status_code=404, detail={"message": "机器人不存在"})
+    await session.delete(row)
+    await session.commit()
+    return {"ok": True}
+
+
+def route_personal_event(bot: FeishuBot, event: dict) -> tuple[str, str] | None:
+    """个人 bot 事件路由(M51-8 骨架):按 bot 属主 + 事件 open_id 派生稳定会话键。
+
+    返回 (owner_user_id, session_title);真实接入时由飞书回调入口调用,
+    以 agent_stream_for_session 在「属主用户 + allowed_plugins[0] 或默认助手」
+    会话中执行。骨架阶段被单测覆盖。
+    """
+    owner = bot.owner_user_id
+    if not owner:
+        return None  # 平台级 bot 不走个人路由
+    open_id = (event.get("event") or {}).get("sender", {}).get("sender_id", {}).get("open_id", "")
+    if not open_id:
+        return None
+    plugin = (bot.allowed_plugins or [None])[0]
+    return owner, f"feishu-personal:{open_id}:{plugin or 'default'}"

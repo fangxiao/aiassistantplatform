@@ -18,7 +18,7 @@
 - [x] 6. PWA(manifest+icon+SW 离线壳;API/SSE 直通不缓存;仅生产注册):web manifest.json + 图标 + 简单 service worker(离线壳页)
 - [ ] 7. 记忆分层召回:memory 表增 layer(long/fact/episode)+ 全文检索,
       注入按层级配额(long 全量,episode 按相关)
-- [ ] 8. 飞书个人机器人骨架:users.feishu_bots CRUD(Fernet 加密)+ 回调按
+- [x] 8. 飞书个人机器人骨架(owner_user_id 列+用户 CRUD(≤2)+事件路由派生,迁移 c3e8a1f5d7b2;真实回调待凭证):users.feishu_bots CRUD(Fernet 加密)+ 回调按
       bot 归属路由到用户会话(单测 mock 回调载荷,真凭证到位即激活)
 - [ ] 9. 邮件触发骨架:scheduled_tasks 增 kind=email_trigger + IMAP 轮询器
       (单测 mock IMAP;新邮件→prompt 注入助手会话)

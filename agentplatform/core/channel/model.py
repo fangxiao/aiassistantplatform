@@ -48,6 +48,9 @@ class FeishuBot(Base):
         JSON().with_variant(JSONB, "postgresql"), nullable=True
     )
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    # M51-8 个人机器人(Octop 用户自绑 bot):null=平台级(现状 admin 管理),
+    # 非空=该用户的个人 bot(回调路由到其会话)
+    owner_user_id: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
     )
