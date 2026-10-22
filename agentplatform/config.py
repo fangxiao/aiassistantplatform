@@ -207,7 +207,9 @@ class Settings(BaseSettings):
     # 仅保留国内域+自有域:个人发信通道(QQ SMTP)对海外域送达不可靠,静默丢弃
     # (20261010 实测 gmail 收不到);阿里云邮件推送上线后恢复 gmail/outlook 等
     supported_email_domains: str = "163.com,126.com,qq.com,foxmail.com,ailearning.top,139.com,189.cn,sina.com,sohu.com,aliyun.com,vip.163.com,yeah.net,139.com"
-    kb_shared_workspace_slug: str = "shared_workspace"  # 跨项目默认共享库(ADR 0006 前的共用约定,008 §11.3);置空禁用自动挂载
+    # 20261022 用户裁决:停用跨项目默认共享挂载——与「公共库须由助手带入」的收紧
+    # 精神一致(旧共享工作区为空库,自动挂载只产生噪音);存量会话不受影响
+    kb_shared_workspace_slug: str = ""
 
 
 settings = Settings()

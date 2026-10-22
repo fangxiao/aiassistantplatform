@@ -185,3 +185,43 @@ class TestFileDocTool:
             await fd_run({"filename": "议案.md", "content": "# 议案\n正文", "title": "合作议案"}, user_id=str(u.id))
         )
         assert out["ok"] is True and Path(out["path"]).read_text(encoding="utf-8").startswith("# 议案")
+
+
+class TestWorkbenchPrefs:
+    """设计 039/M50:工作台定制存取 + workbench_cards 校验。"""
+
+    async def test_roundtrip(self, session: AsyncSession) -> None:
+        from agentplatform.api.auth import get_workbench_prefs, put_workbench_prefs
+        from agentplatform.api.auth import WorkbenchPrefs, WorkbenchCardPref, QuickPrompt
+
+        u = await create_user(session, f"wb-{uuid.uuid4()}@t.dev", "p", UserRole.user)
+        await put_workbench_prefs(
+            WorkbenchPrefs(
+                cards=[WorkbenchCardPref(id="todos", order=1), WorkbenchCardPref(id="files", visible=False, order=2)],
+                quick_assistants=["offline-fintech-expert"],
+                quick_prompts=[QuickPrompt(id="q1", label="晨报", text="生成今日简报")],
+            ),
+            session, u,
+        )
+        # 模拟重新加载(清 identity 后重取)
+        session.expunge(u)
+        u2 = await session.get(type(u), u.id)
+        out = await get_workbench_prefs(u2)
+        assert [c["id"] for c in out["cards"]] == ["todos", "files"]
+        assert out["cards"][1]["visible"] is False
+        assert out["quick_assistants"] == ["offline-fintech-expert"]
+        assert out["quick_prompts"][0]["label"] == "晨报"
+
+    def test_workbench_cards_validation(self) -> None:
+        from agentplatform.core.plugin.errors import PluginValidationError
+        from agentplatform.core.plugin.manifest import PluginManifest, validate_manifest
+
+        m = PluginManifest(name="w", version="1.0.0",
+                           workbench_cards=[{"id": "daily", "label": "今日简报", "prompt": "生成今日简报"}])
+        validate_manifest(m)  # 合法通过
+        bad = PluginManifest(name="w2", version="1.0.0", workbench_cards=[{"id": "x", "label": "无prompt"}])
+        try:
+            validate_manifest(bad)
+            raise AssertionError("未拒")
+        except PluginValidationError:
+            pass

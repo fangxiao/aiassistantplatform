@@ -2,7 +2,7 @@
 
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { uploadImage, uploadDoc } from "../../lib/api/chat";
 
 const MAX_IMAGES = 4;
@@ -12,12 +12,23 @@ export default function Composer({
   onSend,
   disabled,
   onStop,
+  prefill,
+  onPrefillConsumed,
 }: {
   onSend: (text: string, images: string[], docs: string[]) => void;
   disabled: boolean;
   onStop?: () => void;
+  prefill?: string | null; // 设计 039:快捷指令卡注入的预填文本
+  onPrefillConsumed?: () => void;
 }) {
   const [value, setValue] = useState("");
+  // 设计 039:快捷指令预填(工作台/插件指令卡一键带 prompt 开聊)
+  useEffect(() => {
+    if (prefill) {
+      setValue(prefill);
+      onPrefillConsumed?.();
+    }
+  }, [prefill]);
   // 打磨④:对象存储化——选图即上传,发送用服务端 URL(消息表不再存 dataURL)
   const [images, setImages] = useState<{ preview: string; url: string | null }[]>([]);
   // 打磨⑥:单文档即问(pdf/md/txt/docx/xlsx,不入知识库)

@@ -9,12 +9,16 @@ interface KbMountModalProps {
   currentKbIds: string[];
   onClose: () => void;
   onSave: (kbIds: string[]) => Promise<void>;
+  /** 设计 039 后续/挂载透明化:助手自带知识库(插件层挂载,id 列表),只读展示 */
+  assistantKbIds?: string[];
 }
 
 /** 会话挂载知识库选择器 (M12, T12.13):勾选当前用户可见的库,PATCH 会话 mounted_kb_ids。 */
-export function KbMountModal({ sessionId, currentKbIds, onClose, onSave }: KbMountModalProps) {
+export function KbMountModal({ sessionId, currentKbIds, onClose, onSave, assistantKbIds }: KbMountModalProps) {
   const [kbs, setKbs] = useState<KbInfo[]>([]);
   const [checked, setChecked] = useState<Set<string>>(new Set(currentKbIds));
+  // 助手自带(插件层)知识库:只读展示,检索链路自动生效(设计 026/挂载透明化)
+  const assistantKbs = (kbs || []).filter((k) => assistantKbIds?.includes(k.id));
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -77,6 +81,20 @@ export function KbMountModal({ sessionId, currentKbIds, onClose, onSave }: KbMou
 
         {error && (
           <div className="rounded-lg bg-red-50 border border-red-200 p-2.5 text-[11px] text-red-700">⚠️ {error}</div>
+        )}
+
+        {assistantKbs.length > 0 && (
+          <div className="rounded-lg border border-emerald-100 bg-emerald-50/60 p-2.5">
+            <p className="text-[11px] font-bold text-emerald-700">🔒 助手自带知识库(自动生效,不可取消)</p>
+            <div className="mt-1 space-y-1">
+              {assistantKbs.map((k) => (
+                <p key={k.id} className="text-[11px] text-emerald-800">
+                  {k.visibility === "public" ? "🌐" : "🤖"} {k.name}
+                  <span className="ml-1 text-emerald-600/70">({k.doc_count} 篇)</span>
+                </p>
+              ))}
+            </div>
+          </div>
         )}
 
         <div className="max-h-72 overflow-y-auto space-y-1.5">

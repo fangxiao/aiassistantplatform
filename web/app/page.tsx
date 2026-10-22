@@ -3,9 +3,10 @@
 import React, { Suspense, useCallback, useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { setPluginUiContext } from "../lib/pluginUi";
+import { getWorkbenchPrefs, WorkbenchPrefsData } from "../lib/api/workbench";
+import { CustomizePanel } from "../components/workbench/CustomizePanel";
 import Composer from "../components/chat/Composer";
 import { ProviderModal } from "../components/chat/ProviderModal";
-import { PersonaSelect } from "../components/auth/PersonaSelect";
 import MessageList from "../components/chat/MessageList";
 import { Navbar } from "../components/layout/Navbar";
 import { WorkbenchView } from "../components/workbench/WorkbenchView";
@@ -75,12 +76,15 @@ function ChatHome() {
   // 上下文摘要(设计 016 §4 P3.3 尾项):会话级滚动摘要查看入口
   const [summary, setSummary] = useState<{ text: string | null } | null>(null);
   // M37:首次登录角色画像选择(personas 为空且非 admin 时弹)
-  const [showPersonaSelect, setShowPersonaSelect] = useState(false);
+  // 设计 039/M50:工作台定制(替代 M37 首登强制选角色)
+  const [showCustomize, setShowCustomize] = useState(false);
+  const [wbPrefs, setWbPrefs] = useState<WorkbenchPrefsData | null>(null);
+  const [prefill, setPrefill] = useState<string | null>(null);
   useEffect(() => {
-    const u = getUser();
-    if (u && (!u.personas || u.personas.length === 0) && u.role === "user") {
-      setShowPersonaSelect(true);
-    }
+    if (!isAuthed()) return;
+    void getWorkbenchPrefs()
+      .then((d) => setWbPrefs(d))
+      .catch(() => undefined);
   }, []);
   // 任务实体(M28/需求 017):会话提升状态与轻提示
   const [promotedTaskIds, setPromotedTaskIds] = useState<Set<string>>(new Set());
@@ -694,6 +698,21 @@ function ChatHome() {
         <WorkbenchView
           assistants={assistants}
           sessions={sessions}
+          cards={wbPrefs?.cards ?? []}
+          quickAssistants={wbPrefs?.quick_assistants ?? []}
+          quickPrompts={wbPrefs?.quick_prompts ?? []}
+          onCustomize={() => setShowCustomize(true)}
+          onQuickPrompt={(text, assistant) => {
+            // 设计 039:快捷指令 → 建会话(指定助手)→ 切对话视图 → 预填输入框
+            void (async () => {
+              if (assistant) {
+                const a = assistants.find((x) => x.name === assistant);
+                if (a) await handleCreateSession(a.id);
+              }
+              switchView("chat");
+              setPrefill(text);
+            })();
+          }}
           onNewSession={(assistantId) => {
             if (assistantId) {
               // 助手卡直达:语境已明确,无需再选
@@ -902,7 +921,7 @@ function ChatHome() {
               setKbSaveTarget({ content, source: { app: "platform", session_id: current?.id } })
             }
           />
-          <Composer onSend={handleSend} disabled={streaming} onStop={handleStop} />
+          <Composer onSend={handleSend} disabled={streaming} onStop={handleStop} prefill={prefill} onPrefillConsumed={() => setPrefill(null)} />
         </main>
       </div>
 
@@ -924,16 +943,23 @@ function ChatHome() {
         <KbMountModal
           sessionId={current.id}
           currentKbIds={current.mounted_kb_ids ?? []}
+          assistantKbIds={
+            (assistants.find((a) => a.id === current.plugin_id)?.mounted_kb_ids as string[] | undefined) ?? []
+          }
           onClose={() => setShowKbModal(false)}
           onSave={handleSaveKbs}
         />
       )}
 
       {/* 上下文摘要弹窗(设计 016 §4;无摘要时说明触发条件) */}
-      {/* M37:角色画像选择(首次登录) */}
-      {showPersonaSelect && (
-        <PersonaSelect onDone={() => setShowPersonaSelect(false)} />
-      )}
+      {/* 工作台定制面板(设计 039;替代 M37 首登弹窗) */}
+      <CustomizePanel
+        open={showCustomize}
+        prefs={wbPrefs ?? { cards: [], quick_assistants: [], quick_prompts: [] }}
+        assistants={assistants}
+        onClose={() => setShowCustomize(false)}
+        onSaved={(d) => setWbPrefs(d)}
+      />
 
       {/* M29:添加自定义模型供应商(会话选择器直达) */}
       {showProviderModal && (

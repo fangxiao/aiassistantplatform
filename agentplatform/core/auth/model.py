@@ -10,6 +10,7 @@ from datetime import UTC, datetime
 from enum import Enum
 
 from sqlalchemy import JSON, DateTime, Text, Uuid
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy import Enum as SAEnum
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -45,6 +46,9 @@ class User(Base):
         default=lambda: datetime.now(UTC),
     )
     # 禁用时间(非空即禁用;015 §2):登录/token 校验拒绝
+    # 工作台定制(设计 039/M50):cards 显隐排序 + 快捷区 + 插件卡开关;
+    # JSONB 灵活 schema,读取端宽容(缺字段回默认)
+    preferences: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
     disabled_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True, default=None
     )

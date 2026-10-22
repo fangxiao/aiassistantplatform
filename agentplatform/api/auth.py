@@ -395,3 +395,53 @@ async def update_personas(
     user.personas = [p for p in payload.personas if p != "general"]  # general = 空数组
     await session.commit()
     return {"ok": True, "personas": user.personas}
+
+
+class WorkbenchCardPref(BaseModel):
+    id: str = Field(max_length=64)
+    source: str = "builtin"  # builtin | plugin
+    visible: bool = True
+    order: int = 0
+
+
+class QuickPrompt(BaseModel):
+    id: str = Field(max_length=40)
+    label: str = Field(max_length=30)
+    text: str = Field(max_length=500)
+    assistant: str | None = None  # 空=通用助手
+
+
+class WorkbenchPrefs(BaseModel):
+    """工作台定制载荷(设计 039/M50)。"""
+
+    cards: list[WorkbenchCardPref] = Field(default_factory=list, max_length=30)
+    quick_assistants: list[str] = Field(default_factory=list, max_length=12)
+    quick_prompts: list[QuickPrompt] = Field(default_factory=list, max_length=12)
+
+
+@router.get("/me/workbench")
+async def get_workbench_prefs(
+    user: User = Depends(get_current_user),
+) -> dict:
+    """读取工作台定制(缺省回空,前端用默认布局)。"""
+    wb = (user.preferences or {}).get("workbench") or {}
+    return {
+        "cards": wb.get("cards") or [],
+        "quick_assistants": wb.get("quick_assistants") or [],
+        "quick_prompts": wb.get("quick_prompts") or [],
+    }
+
+
+@router.put("/me/workbench")
+async def put_workbench_prefs(
+    payload: WorkbenchPrefs,
+    db: AsyncSession = Depends(get_session),
+    user: User = Depends(get_current_user),
+) -> dict:
+    """保存工作台定制(整段覆盖;cards 按传入顺序即 order)。"""
+    prefs = dict(user.preferences or {})
+    prefs["workbench"] = payload.model_dump()
+    user.preferences = prefs
+    db.add(user)
+    await db.commit()
+    return {"ok": True}

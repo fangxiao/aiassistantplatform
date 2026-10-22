@@ -21,15 +21,14 @@ const PERSONA_CARDS: Record<string, string[]> = {
 };
 const GENERAL_CARDS = ["sessions", "todos", "assistants", "files"];
 
-function visibleCards(): Set<string> {
-  const user = typeof window !== "undefined" ? getUser() : null;
-  const personas = user?.personas ?? [];
-  if (!personas.length) return new Set(GENERAL_CARDS);
-  const cards = new Set<string>();
-  for (const p of personas) {
-    for (const c of PERSONA_CARDS[p] ?? []) cards.add(c);
-  }
-  return cards.size ? cards : new Set(GENERAL_CARDS);
+function visibleSet(
+  prefCards: { id: string; visible?: boolean; order?: number }[],
+): Set<string> {
+  /* 设计 039/M50:卡片显隐由用户定制驱动(替代 M37 persona 过滤);
+     无定制记录时回落通用默认集 */
+  const visible = prefCards.filter((c) => c.visible !== false);
+  if (visible.length === 0) return new Set(GENERAL_CARDS);
+  return new Set(visible.map((c) => c.id));
 }
 import type { AssistantInfo, KbInfo, SessionInfo } from "../../lib/types";
 
@@ -43,6 +42,12 @@ interface Props {
   onContinue: (sessionId: string) => void;
   onOpenKb: () => void;
   onSaveToKb: (content: string) => void;
+  /** 设计 039/M50:工作台定制 */
+  cards: { id: string; visible?: boolean; order?: number; source?: string }[];
+  quickAssistants: string[];
+  quickPrompts: { id: string; label: string; text: string; assistant?: string | null }[];
+  onCustomize: () => void;
+  onQuickPrompt: (text: string, assistant?: string | null) => void;
 }
 
 function greeting(): string {
@@ -62,12 +67,16 @@ const SYNC_META: Record<string, { label: string; dot: string }> = {
   failed: { label: "同步失败", dot: "bg-rose-500" },
 };
 
-export function WorkbenchView({ assistants, sessions, onNewSession, onContinue, onOpenKb, onSaveToKb }: Props) {
+export function WorkbenchView({
+  assistants, sessions, onNewSession, onContinue, onOpenKb, onSaveToKb,
+  cards: prefCards, quickAssistants, quickPrompts, onCustomize, onQuickPrompt,
+}: Props) {
   return (
     <div className="h-full overflow-y-auto bg-slate-50">
       <div className="mx-auto max-w-5xl px-4 py-6 sm:px-6 sm:py-8">
         {/* 问候头 */}
-        <div className="mb-6">
+        <div className="mb-6 flex items-start justify-between">
+          <div>
           <h1 className="text-xl font-bold text-slate-900">
             {greeting()} 👋
           </h1>
@@ -75,11 +84,69 @@ export function WorkbenchView({ assistants, sessions, onNewSession, onContinue, 
             {new Date().toLocaleDateString("zh-CN", { year: "numeric", month: "long", day: "numeric", weekday: "long" })}
             ·这里汇总你的助手、会话与知识库动态
           </p>
+          </div>
+          <button
+            type="button"
+            onClick={onCustomize}
+            className="shrink-0 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs text-slate-600 transition hover:border-indigo-300 hover:text-indigo-600"
+            title="定制卡片、快捷区与模板(设计 039)"
+          >
+            ⚙ 定制工作台
+          </button>
         </div>
+
+        {/* ⭐ 快捷区(设计 039-B):常用助手 + 自定义指令 + 插件指令卡(C) */}
+        {(quickAssistants.length > 0 || quickPrompts.length > 0 || prefCards.some((c) => c.source === "plugin" && c.visible)) && (
+          <div className="mb-6 flex flex-wrap gap-2">
+            {quickAssistants.map((name) => {
+              const a = assistants.find((x) => x.name === name);
+              if (!a) return null;
+              return (
+                <button
+                  key={`qa-${name}`}
+                  type="button"
+                  onClick={() => onNewSession(a.id)}
+                  className="rounded-full border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-medium text-indigo-700 transition hover:border-indigo-400"
+                >
+                  ⭐ {a.display_name || a.name}
+                </button>
+              );
+            })}
+            {quickPrompts.map((q) => (
+              <button
+                key={`qp-${q.id}`}
+                type="button"
+                onClick={() => onQuickPrompt(q.text, q.assistant ?? null)}
+                className="rounded-full border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs font-medium text-amber-700 transition hover:border-amber-400"
+              >
+                ⚡ {q.label}
+              </button>
+            ))}
+            {prefCards
+              .filter((c) => c.source === "plugin" && c.visible)
+              .map((c) => {
+                const [pname, cid] = c.id.split(":");
+                const a = assistants.find((x) => x.name === pname);
+                const wc = (a?.manifest?.workbench_cards as { id: string; label: string; prompt: string }[] | undefined)?.find((w) => w.id === cid);
+                if (!a || !wc) return null;
+                return (
+                  <button
+                    key={`pc-${c.id}`}
+                    type="button"
+                    onClick={() => onQuickPrompt(wc.prompt, pname)}
+                    className="rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-medium text-emerald-700 transition hover:border-emerald-400"
+                    title={`${a.display_name || a.name} · ${wc.prompt.slice(0, 60)}`}
+                  >
+                    🧩 {wc.label}
+                  </button>
+                );
+              })}
+          </div>
+        )}
 
         {/* M37:按角色画像过滤卡片(多选并集) */}
         {(() => {
-          const cards = visibleCards();
+          const cards = visibleSet(prefCards);
           return (
             <>
         {/* 快捷操作;20261017:知识库类入口仅 power user 可见(与导航收敛一致) */}

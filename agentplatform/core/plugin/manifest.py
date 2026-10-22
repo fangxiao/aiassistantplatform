@@ -83,6 +83,8 @@ class PluginManifest(BaseModel):
     team: list[str] = []
     # ACP 出站委派白名单(M49/设计 038-13):可委派的编码 agent;随审批被审
     acp_runners: list[str] = []
+    # 工作台指令卡(设计 039/C):一键带 prompt 开聊;活内容卡(渲染器)留 v2
+    workbench_cards: list[dict] = []
     # 插件级 http_request 域名白名单(设计 029/hub 1834):精确 host,禁通配符
     # 与 IP;与全局 allowlist 并集生效,SSRF 防御不变;随发布审批一并被审
     http_allowlist: list[str] = []
@@ -125,6 +127,11 @@ def validate_manifest(manifest: PluginManifest) -> None:
     _HOST_RE = _re.compile(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$")
     if len(manifest.http_allowlist) > 10:
         raise PluginValidationError("http_allowlist 至多声明 10 个域名(设计 029)")
+    if len(manifest.workbench_cards) > 6:
+        raise PluginValidationError("workbench_cards 至多 6 张")
+    for wc in manifest.workbench_cards:
+        if not isinstance(wc, dict) or not wc.get("id") or not wc.get("label") or not str(wc.get("prompt") or "").strip():
+            raise PluginValidationError(f"workbench_cards 条目须含 id/label/prompt: {wc!r}")
     _SUPPORTED_ACP = {"claude"}
     bad_acp = [r for r in manifest.acp_runners if r not in _SUPPORTED_ACP]
     if bad_acp or len(manifest.acp_runners) > 2:
