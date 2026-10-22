@@ -60,6 +60,10 @@ class Settings(BaseSettings):
     doc_view_max_pages: int = 3
     # 个人工作空间配额(M48.5/设计 037:上传+助手产出合计)
     storage_quota_mb: int = 200
+    # ACP 出站委派(M49/设计 038-13):护栏——超时/单会话次数/输出截断
+    acp_run_timeout_s: int = 300
+    acp_run_max_per_session: int = 3
+    acp_run_output_max_chars: int = 8000
     # 20261017:调度器开关——本地开发机必须关闭,否则与云端生产调度器
     # 双执行同一批用户任务(重复运行/重复推送/竞态写状态,20261017 凌晨实证)
     scheduler_enabled: bool = True

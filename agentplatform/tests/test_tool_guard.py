@@ -145,3 +145,58 @@ class TestFilesJailAndSecrets:
         from agentplatform.core.llm.schemas import LlmEndpointOut
 
         assert "api_key" not in LlmEndpointOut.model_fields
+
+
+class TestAcpRun:
+    """M49/设计 038-13:ACP 委派白名单/次数护栏/超时(monkeypatch 子进程)。"""
+
+    def setup_method(self) -> None:
+        from agentplatform.core.agent.acp_run import _ctx_calls, set_allowed_runners
+
+        set_allowed_runners(["claude"])
+        _ctx_calls.set(0)
+
+    def test_not_allowed_runner(self) -> None:
+        import json
+
+        from agentplatform.core.agent.acp_run import run as acp_run, set_allowed_runners
+
+        set_allowed_runners([])
+        out = json.loads(__import__("asyncio").run(acp_run({"task": "x"})))
+        assert out["ok"] is False and "未声明" in out["error"]
+
+    def test_runs_and_caps(self, monkeypatch) -> None:
+        import asyncio
+        import json
+
+        from agentplatform.config import settings as _st
+        from agentplatform.core.agent import acp_run as mod
+
+        class _Proc:
+            returncode = 0
+
+            async def communicate(self):
+                await asyncio.sleep(0)
+                return (b"line\n" * 500, b"")
+
+            def kill(self):
+                pass
+
+        async def fake_exec(*a, **kw):
+            return _Proc()
+
+        monkeypatch.setattr(mod.asyncio, "create_subprocess_exec", fake_exec)
+        out = json.loads(asyncio.run(mod.run({"task": "写个脚本"})))
+        assert out["ok"] is True and len(out["output"]) <= _st.acp_run_output_max_chars + 60
+
+    def test_call_cap(self, monkeypatch) -> None:
+        import asyncio
+        import json
+
+        from agentplatform.config import settings as _st
+        from agentplatform.core.agent import acp_run as mod
+
+        monkeypatch.setattr(_st, "acp_run_max_per_session", 1)
+        mod._ctx_calls.set(1)
+        out = json.loads(asyncio.run(mod.run({"task": "x"})))
+        assert out["ok"] is False and "上限" in out["error"]

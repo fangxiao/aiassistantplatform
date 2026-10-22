@@ -45,6 +45,8 @@ from agentplatform.core.agent.notify_tool import run as notify_run
 from agentplatform.core.agent.doc_view import DOC_VIEW_TOOL_ID
 from agentplatform.core.agent.doc_view import run as doc_view_run
 from agentplatform.core.agent.steer import stop_requested
+from agentplatform.core.agent.acp_run import ACP_RUN_TOOL_ID
+from agentplatform.core.agent.acp_run import run as acp_run_tool
 from agentplatform.core.agent.file_doc import FILE_DOC_TOOL_ID
 from agentplatform.core.agent.file_doc import run as file_doc_run
 from agentplatform.core.agent.team import TEAM_DISPATCH_TOOL_ID
@@ -541,6 +543,9 @@ async def stream_agent(
                 from agentplatform.core.agent import team as _team
 
                 return await _team.run(session, args, user_id=owner_id)
+            if resource.id == ACP_RUN_TOOL_ID:
+                # M49/设计 038-13:ACP 出站委派(白名单/次数/超时护栏在工具内)
+                return await acp_run_tool(args)
             if resource.id == FILE_DOC_TOOL_ID:
                 # M48.5 二期:文件产出(会话用户归档个人空间,配额钳制)
                 return await file_doc_run(args, user_id=owner_id or "", session_id=chat_session_id)

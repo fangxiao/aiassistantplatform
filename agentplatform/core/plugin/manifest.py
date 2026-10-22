@@ -81,6 +81,8 @@ class PluginManifest(BaseModel):
     # 团队编制(M48/设计 035):协调者可派发的成员助手 name 列表;
     # 随发布审批被审;运行时校验成员过审+激活
     team: list[str] = []
+    # ACP 出站委派白名单(M49/设计 038-13):可委派的编码 agent;随审批被审
+    acp_runners: list[str] = []
     # 插件级 http_request 域名白名单(设计 029/hub 1834):精确 host,禁通配符
     # 与 IP;与全局 allowlist 并集生效,SSRF 防御不变;随发布审批一并被审
     http_allowlist: list[str] = []
@@ -123,6 +125,10 @@ def validate_manifest(manifest: PluginManifest) -> None:
     _HOST_RE = _re.compile(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$")
     if len(manifest.http_allowlist) > 10:
         raise PluginValidationError("http_allowlist 至多声明 10 个域名(设计 029)")
+    _SUPPORTED_ACP = {"claude"}
+    bad_acp = [r for r in manifest.acp_runners if r not in _SUPPORTED_ACP]
+    if bad_acp or len(manifest.acp_runners) > 2:
+        raise PluginValidationError(f"acp_runners 仅支持 {'/'.join(sorted(_SUPPORTED_ACP))} 且至多 2 项: {bad_acp}")
     for h in manifest.http_allowlist:
         host = h.strip().lower()
         is_ipv4 = all(p.isdigit() for p in host.split(".")) and len(host.split(".")) == 4

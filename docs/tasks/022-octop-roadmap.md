@@ -46,7 +46,9 @@
 
 ## M49 · 渠道与连接器(P1)
 
-- [ ] 13. ACP 出站委派(acp_runner 工具+权限透传)
+- [x] 13. ACP 出站 v1(设计 038):tool:acp_run(注册表第 21 项)→ claude -p 子进程;
+      manifest 声明 acp_runners 白名单(三道闸门)+ 次数/超时/输出护栏;
+      stdio 会话与权限弹窗透传留 v2
 - [ ] 14. 插件 channel kind
 - [ ] 15. Connector 三模式骨架 + catalog.json
 - [ ] 16. IM 渠道扩面(按 gateway 模式评估钉钉/TG 至少一条打通);

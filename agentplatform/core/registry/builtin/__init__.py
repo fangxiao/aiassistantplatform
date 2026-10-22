@@ -8,6 +8,7 @@
 """
 
 from agentplatform.core.agent.doc_view import RESOURCE as _doc_view_resource
+from agentplatform.core.agent.acp_run import RESOURCE as _acp_run_resource
 from agentplatform.core.agent.file_doc import RESOURCE as _file_doc_resource
 from agentplatform.core.agent.html_render import RESOURCE as _html_render_resource
 from agentplatform.core.agent.http_action import RESOURCE as _http_action_resource
@@ -68,4 +69,5 @@ ALL: tuple[ResourceMeta, ...] = (
     _doc_view_resource,
     _team_dispatch_resource,
     _file_doc_resource,
+    _acp_run_resource,
 )

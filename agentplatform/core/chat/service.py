@@ -186,8 +186,13 @@ async def agent_stream_for_session(
     # M48/设计 035:团队编制——协调者声明 team 时注入派发工具并下发编制;
     # 子运行(depth>0)不再注入,深度恒为 1 防递归
     from agentplatform.core.agent import team as _team_mod
+    from agentplatform.core.agent.acp_run import ACP_RUN_TOOL_ID, set_allowed_runners
 
     _team_mod.set_team_roster((manifest or {}).get("team") or [])
+    # M49/设计 038-13:ACP 委派白名单(声明制;未声明不下发工具)
+    set_allowed_runners((manifest or {}).get("acp_runners") or [])
+    if (manifest or {}).get("acp_runners") and ACP_RUN_TOOL_ID not in resource_ids:
+        resource_ids = [*resource_ids, ACP_RUN_TOOL_ID]
     if (manifest or {}).get("team") and _team_mod.dispatch_depth() == 0:
         if _team_mod.TEAM_DISPATCH_TOOL_ID not in resource_ids:
             resource_ids = [*resource_ids, _team_mod.TEAM_DISPATCH_TOOL_ID]
