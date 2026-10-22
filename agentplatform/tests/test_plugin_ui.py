@@ -285,3 +285,24 @@ class TestKbImageOcr:
 
         Image.new("RGB", (100, 100), "white").save(blank)
         assert pl.parse_document("image/png", blank) == ""
+
+
+class TestBackup:
+    """M51-5 备份子系统:清单/保留策略(manifest 层单测,pg_dump 在容器内验证)。"""
+
+    def test_list_and_prune(self, tmp_path, monkeypatch) -> None:
+        import json as _json
+
+        from agentplatform.core.backup import service as bs
+
+        monkeypatch.setattr(bs, "BACKUP_DIR", tmp_path)
+        # 造 7 份假备份
+        for i in range(7):
+            bid = f"bk-fake-{i:04d}"
+            (tmp_path / f"{bid}.manifest.json").write_text(_json.dumps({"backup_id": bid, "n": i}))
+            (tmp_path / f"{bid}.tar.gz").write_bytes(b"x")
+        removed = bs._prune_old(keep=5)
+        assert removed == 2
+        assert len(bs.list_backups()) == 5  # 保留最近 5,旧的连带归档删掉
+        files = list(tmp_path.glob("*.tar.gz"))
+        assert len(files) == 5

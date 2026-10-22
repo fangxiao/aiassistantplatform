@@ -60,6 +60,8 @@ class Settings(BaseSettings):
     doc_view_max_pages: int = 3
     # 个人工作空间配额(M48.5/设计 037:上传+助手产出合计)
     storage_quota_mb: int = 200
+    # 备份保留份数(M51-5)
+    backup_retention: int = 5
     # 20261022 用户裁决:远程部署插件初期关闭——开发者须经资质审核后开放;
     # 官方插件仍由服务端 plugins/ 目录随启动播种(全量标记官方出品)
     plugin_remote_deploy_enabled: bool = False
