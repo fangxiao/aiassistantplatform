@@ -17,3 +17,9 @@
 
 test_http_allowlist.py 8 例:manifest 校验(通配/IP/大写/超量)、并集、
 contextvar 链路、run 拒绝路径;loop/chat 回归绿。
+
+## 附记(20261022,savetoken 实测)
+
+- 白名单放通 ≠ 能抓到内容:SSR 站点(docs.bigmodel.cn 6.7 万字/maas.unisound.com
+  10.7 万字)可直连提正文;**SPA 聚合站(kayingai.com)只回空壳**,正文客户端渲染,
+  需走 web_search 摘要或端侧浏览器。插件选路按此判断。

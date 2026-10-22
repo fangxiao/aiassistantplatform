@@ -186,6 +186,21 @@ async def run_single_chat(
 
             if KB_SEARCH_TOOL_ID not in resource_ids:
                 resource_ids = [*resource_ids, KB_SEARCH_TOOL_ID]
+        # 平台无条件注入与 chat 服务对齐(hub 20261021-2015 发现 1):
+        # 此前 CLI 本地调试缺这些工具,开发者看到"我没有这个工具"被误导,
+        # 部署后却又有——开发/生产行为必须一致
+        from agentplatform.core.agent.http_action import HTTP_ACTION_TOOL_ID
+        from agentplatform.core.agent.notify_tool import NOTIFY_TOOL_ID
+        from agentplatform.core.agent.web_search import WEB_SEARCH_TOOL_ID
+        from agentplatform.core.memory.tool import MEMORY_TOOL_ID
+        from agentplatform.core.workbench.todo_tool import WORKBENCH_TODO_TOOL_ID
+
+        for _pid in (
+            WORKBENCH_TODO_TOOL_ID, MEMORY_TOOL_ID, WEB_SEARCH_TOOL_ID,
+            NOTIFY_TOOL_ID, HTTP_ACTION_TOOL_ID,
+        ):
+            if _pid not in resource_ids:
+                resource_ids = [*resource_ids, _pid]
 
         result = await run_agent(
             session,
