@@ -52,6 +52,24 @@ TOOLS_SPEC = [
         "description": "列出当前用户可见的知识库(名称/描述/文档数)",
         "inputSchema": {"type": "object", "properties": {}},
     },
+    {
+        "name": "platform_list_assistants",
+        "description": "列出可用的平台助手(已过审且激活),返回 name/显示名/描述——供 call_assistant 选择",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "platform_call_assistant",
+        "description": "调用一个平台助手对话(走平台完整 agent 管线:技能/工具/知识库)。传 assistant 的 name;返回助手回复文本与 session_id(续聊时回传)",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "assistant": {"type": "string", "description": "助手 name(platform_list_assistants 返回的)"},
+                "message": {"type": "string", "description": "用户消息"},
+                "session_id": {"type": "string", "description": "续聊时回传上一轮返回的 session_id"},
+            },
+            "required": ["assistant", "message"],
+        },
+    },
 ]
 
 
@@ -88,6 +106,59 @@ async def _tool_kb_search(db: AsyncSession, user: User, args: dict) -> dict:
     raw = await run_kb_search(db, allowed, {"query": query, "top_k": args.get("top_k") or 5})
     data = json.loads(raw)
     return _mcp_text(json.dumps(data, ensure_ascii=False))
+
+
+async def _tool_list_assistants(db: AsyncSession, user: User, args: dict) -> dict:
+    """可用助手清单(M47/设计 014 扩展:Agent-as-MCP 入口)。"""
+    from agentplatform.core.plugin.loader import is_plugin_visible
+    from agentplatform.core.plugin.model import Plugin, PluginStatus
+
+    rows = await db.scalars(
+        select(Plugin).where(Plugin.status == PluginStatus.active).order_by(Plugin.deployed_at.desc())
+    )
+    lines = [
+        f"- {p.name}({(p.manifest or {}).get('display_name') or p.name}): {(p.manifest or {}).get('description') or ''}"
+        for p in rows
+        if is_plugin_visible(p, user)
+    ]
+    return _mcp_text("\n".join(lines) or "暂无可用助手")
+
+
+async def _tool_call_assistant(db: AsyncSession, user: User, args: dict) -> dict:
+    """调用助手对话(M47):走 chat 服务完整管线(技能/工具/KB/守卫),非流式聚合。"""
+    from agentplatform.core.plugin.model import Plugin, PluginStatus
+    from agentplatform.core.session.model import Session
+
+    name = str(args.get("assistant") or "").strip()
+    message = str(args.get("message") or "").strip()
+    if not name or not message:
+        return _mcp_text("assistant 与 message 不能为空", is_error=True)
+    plugin = await db.scalar(select(Plugin).where(Plugin.name == name))
+    if plugin is None or not plugin.status == PluginStatus.active:
+        return _mcp_text(f"助手不存在或未激活: {name}", is_error=True)
+
+    sid = args.get("session_id")
+    sess = None
+    if sid:
+        try:
+            sess = await db.get(Session, uuid.UUID(str(sid)))
+        except Exception:  # noqa: BLE001 非法 id 当新建
+            sess = None
+        if sess is not None and str(sess.user_id) != str(user.id):
+            return _mcp_text("session_id 不属于当前用户", is_error=True)
+    if sess is None:
+        sess = Session(user_id=user.id, plugin_id=plugin.id, title=f"MCP · {name}")
+        db.add(sess)
+        await db.commit()
+
+    from agentplatform.core.chat.service import agent_stream_for_session
+
+    parts: list[str] = []
+    async for ev in agent_stream_for_session(db, sess.id, message):
+        if ev.type == "delta" and ev.text:
+            parts.append(ev.text)
+    text = "".join(parts).strip() or "(助手无文本输出,可能为纯组件交付)"
+    return _mcp_text(json.dumps({"session_id": str(sess.id), "reply": text}, ensure_ascii=False))
 
 
 @router.post("")
@@ -138,6 +209,10 @@ async def _handle(msg: dict, db: AsyncSession, user: User):
             return _rpc_result(id_, await _tool_list_kbs(db, user, args))
         if name == "platform_kb_search":
             return _rpc_result(id_, await _tool_kb_search(db, user, args))
+        if name == "platform_list_assistants":
+            return _rpc_result(id_, await _tool_list_assistants(db, user, args))
+        if name == "platform_call_assistant":
+            return _rpc_result(id_, await _tool_call_assistant(db, user, args))
         return _rpc_error(id_, -32602, f"未知工具: {name}")
     if id_ is None:
         return None

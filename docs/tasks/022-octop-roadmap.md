@@ -22,7 +22,7 @@
 
 ## M47 · 生态入口与运行时韧性(P0-P1)
 
-- [ ] 6. Agent-as-MCP 入口:/api/mcp 暴露 list_assistants/call_assistant(走既有
+- [x] 6. Agent-as-MCP 入口:/api/mcp 暴露 list_assistants/call_assistant(走既有
       agent 管线,token 鉴权)
 - [ ] 7. steer 软打断:stop 在工具边界抢占,排队消息续跑(对照 Octop WS 通道)
 - [ ] 8. 用户级 workspace jail + 宿主路径黑名单(sandbox 红线上叠加)

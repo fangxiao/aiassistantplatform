@@ -88,7 +88,7 @@ class TestMcpServer:
         assert init["result"]["serverInfo"]["name"] == "agentplatform"
         listed = await self._rpc(client, {"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
         names = {t["name"] for t in listed["result"]["tools"]}
-        assert names == {"platform_kb_search", "platform_list_kbs"}
+        assert names == {"platform_kb_search", "platform_list_kbs", "platform_list_assistants", "platform_call_assistant"}  # M47 新增助手入口
 
     async def test_list_kbs_tool(self, client: AsyncClient, session: AsyncSession, dev_user) -> None:
         kb = await kb_service.create_kb(
@@ -212,3 +212,27 @@ class TestNotifyChannels:
             "/api/notify/channels", json={"name": "x", "type": "webhook", "config": {"url": "not-url"}}
         )
         assert r2.status_code == 422
+
+
+class TestAssistantTools:
+    """M47/设计 014 扩展:Agent-as-MCP 助手调用工具。"""
+
+    async def test_list_and_call(self, session, client) -> None:
+        import json as _json
+
+        from agentplatform.core.plugin.model import Plugin, PluginReviewStatus, PluginStatus
+
+        p = Plugin(
+            name=f"mcp-asst-{uuid.uuid4().hex[:6]}", version="1.0.0",
+            manifest={"name": "x", "display_name": "MCP 测试助手", "description": "测试"},
+            status=PluginStatus.active, review_status=PluginReviewStatus.approved,
+        )
+        session.add(p)
+        await session.commit()
+        r = await client.post("/api/mcp", json={
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": "platform_list_assistants", "arguments": {}},
+        })
+        body = r.json()
+        assert body["result"]["isError"] is not True
+        assert "MCP 测试助手" in body["result"]["content"][0]["text"]
