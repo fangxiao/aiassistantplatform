@@ -15,7 +15,7 @@
 - [x] 4. KB 图片 OCR(rapidocr-onnxruntime,中英实测通过,惰性加载):rapidocr(或等价轻量)入 pipeline,图片 mime 走 OCR 出文本
 - [x] 5. 备份子系统(pg_dump -Fc + uploads→tar.gz + 版本化 manifest + 保留 N 份 + admin API;容器内 E2E 进行中):GET /api/admin/backup(触发 pg_dump→tar+manifest),
       保留策略 N 份,恢复说明文档化(恢复操作留人工 SOP)
-- [ ] 6. PWA:web manifest.json + 图标 + 简单 service worker(离线壳页)
+- [x] 6. PWA(manifest+icon+SW 离线壳;API/SSE 直通不缓存;仅生产注册):web manifest.json + 图标 + 简单 service worker(离线壳页)
 - [ ] 7. 记忆分层召回:memory 表增 layer(long/fact/episode)+ 全文检索,
       注入按层级配额(long 全量,episode 按相关)
 - [ ] 8. 飞书个人机器人骨架:users.feishu_bots CRUD(Fernet 加密)+ 回调按

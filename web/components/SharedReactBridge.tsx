@@ -20,8 +20,14 @@ declare global {
 
 export function SharedReactBridge() {
   useEffect(() => {
-    if (typeof window !== "undefined" && !window.__AP_REACT__) {
-      window.__AP_REACT__ = React;
+    if (typeof window !== "undefined") {
+      if (!window.__AP_REACT__) {
+        window.__AP_REACT__ = React;
+      }
+      // M51-6 PWA:Service Worker 注册(仅生产;API/SSE 在 sw.js 中直通不缓存)
+      if (process.env.NODE_ENV === "production" && "serviceWorker" in navigator) {
+        navigator.serviceWorker.register("/sw.js").catch(() => undefined);
+      }
     }
   }, []);
   return null;
