@@ -154,9 +154,21 @@ async def agent_stream_for_session(
     plugin_mounted = [
         uuid.UUID(k) for k in (getattr(plugin, "mounted_kb_ids", None) or [])
     ] if plugin else []
+    # 设计 040:用户级默认挂载并入(挂一次,新会话自动带上);防御过滤同会话挂载语义
+    _user_pref_mounts = []
+    if sess.user_id:
+        from sqlalchemy import select as _sel
+
+        from agentplatform.core.auth.model import User as _U
+
+        _urow = await session.scalar(_sel(_U).where(_U.id == sess.user_id))
+        _user_pref_mounts = ((_urow.preferences or {}) if _urow else {}).get("kb_mounts") or []
     allowed_kb_ids = await resolve_allowed_kb_ids(
         session,
-        mounted_kb_ids=[uuid.UUID(k) for k in (sess.mounted_kb_ids or [])],
+        mounted_kb_ids=[
+            uuid.UUID(k)
+            for k in dict.fromkeys([*(sess.mounted_kb_ids or []), *_user_pref_mounts])
+        ],
         plugin_manifest=manifest,
         plugin_mounted_kb_ids=plugin_mounted,
         session_user_id=str(sess.user_id) if sess.user_id else None,

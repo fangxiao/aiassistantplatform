@@ -2,6 +2,7 @@
 
 import React, { useEffect, useState } from "react";
 import { listKbs } from "../../lib/api/kb";
+import { putKbMounts } from "../../lib/api/workbench";
 import type { KbInfo } from "../../lib/types";
 
 interface KbMountModalProps {
@@ -58,6 +59,8 @@ export function KbMountModal({ sessionId, currentKbIds, onClose, onSave, assista
       const visibleIds = new Set(kbs.map((k) => k.id));
       const nextIds = Array.from(checked).filter((id) => visibleIds.has(id));
       await onSave(nextIds);
+      // 设计 040:同步写用户级默认挂载(挂一次,以后新会话自动带上)
+      await putKbMounts(nextIds).catch(() => undefined);
     } finally {
       setSaving(false);
     }
@@ -154,7 +157,7 @@ export function KbMountModal({ sessionId, currentKbIds, onClose, onSave, assista
             onClick={() => void handleSave()}
             className="rounded-md bg-slate-900 px-4 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
           >
-            {saving ? "保存中..." : "保存挂载"}
+            {saving ? "保存中..." : "保存并设为默认"}
           </button>
         </div>
       </div>

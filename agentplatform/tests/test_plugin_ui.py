@@ -225,3 +225,33 @@ class TestWorkbenchPrefs:
             raise AssertionError("未拒")
         except PluginValidationError:
             pass
+
+
+class TestUserKbMounts:
+    """设计 040:用户级默认挂载(挂一次,以后都挂)+ 权限规则同会话挂载。"""
+
+    async def test_roundtrip_and_permission(self, session: AsyncSession) -> None:
+        from agentplatform.api.auth import KbMountsIn, get_kb_mounts, put_kb_mounts
+        from agentplatform.core.auth.model import UserRole as _R
+        from agentplatform.core.kb.service import create_kb
+
+        dev = await create_user(session, f"km-d-{uuid.uuid4()}@t.dev", "p", _R.developer)
+
+        u = await create_user(session, f"km-{uuid.uuid4()}@t.dev", "p", UserRole.user)
+        mine = await create_kb(session, name="我的资料", slug=f"km_{uuid.uuid4().hex[:8]}", owner=u)
+        await session.commit()
+
+        out = await put_kb_mounts(KbMountsIn(kb_ids=[str(mine.id)]), session, u)
+        assert out["ok"] is True
+        got = await get_kb_mounts(u)
+        assert got["kb_ids"] == [str(mine.id)]
+
+        other_kb = await create_kb(session, name="他人", slug=f"ot_{uuid.uuid4().hex[:8]}", owner=dev)
+        await session.commit()
+        from fastapi import HTTPException
+
+        try:
+            await put_kb_mounts(KbMountsIn(kb_ids=[str(other_kb.id)]), session, u)
+            raise AssertionError("未拒")
+        except HTTPException as e:
+            assert e.status_code == 404

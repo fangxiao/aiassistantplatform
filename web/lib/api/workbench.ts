@@ -29,3 +29,9 @@ export async function getWorkbenchPrefs(): Promise<WorkbenchPrefsData> {
 export async function putWorkbenchPrefs(data: WorkbenchPrefsData): Promise<void> {
   await apiPut("/auth/me/workbench", data);
 }
+
+
+/** 用户级默认挂载(设计 040):挂一次,新会话自动带上 */
+export async function putKbMounts(kbIds: string[]): Promise<void> {
+  await apiPut("/auth/me/kb-mounts", { kb_ids: kbIds });
+}

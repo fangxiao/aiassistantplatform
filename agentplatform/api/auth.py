@@ -445,3 +445,42 @@ async def put_workbench_prefs(
     db.add(user)
     await db.commit()
     return {"ok": True}
+
+
+class KbMountsIn(BaseModel):
+    kb_ids: list[str] = Field(default_factory=list, max_length=20)
+
+
+@router.get("/me/kb-mounts")
+async def get_kb_mounts(
+    user: User = Depends(get_current_user),
+) -> dict:
+    """用户级默认挂载(设计 040):挂一次,此后新会话自动带上。"""
+    ids = (user.preferences or {}).get("kb_mounts") or []
+    return {"kb_ids": ids}
+
+
+@router.put("/me/kb-mounts")
+async def put_kb_mounts(
+    payload: KbMountsIn,
+    db: AsyncSession = Depends(get_session),
+    user: User = Depends(get_current_user),
+) -> dict:
+    """保存默认挂载;权限规则与会话挂载一致(普通用户仅自己的库,设计 040)。"""
+    import uuid as _uuid
+
+    from fastapi import HTTPException
+
+    from agentplatform.api.chat import _validate_mounted_kbs
+
+    try:
+        ids = [str(_uuid.UUID(k)) for k in payload.kb_ids]
+    except ValueError:
+        raise HTTPException(status_code=400, detail={"message": "kb_ids 含非法 id"})
+    await _validate_mounted_kbs(db, [_uuid.UUID(k) for k in ids], user)
+    prefs = dict(user.preferences or {})
+    prefs["kb_mounts"] = ids
+    user.preferences = prefs
+    db.add(user)
+    await db.commit()
+    return {"ok": True, "kb_ids": ids}
