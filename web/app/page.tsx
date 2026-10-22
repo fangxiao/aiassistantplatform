@@ -775,30 +775,10 @@ function ChatHome() {
                   </div>
                   <div>
                     <div className="flex items-center gap-2">
+                      {/* 20261022 用户裁决:会话页助手只显示中文名,技术名/版本/model/详情入口均为噪音 */}
                       <span className="text-xs font-bold text-slate-900">
                         {currentAssistant.display_name || currentAssistant.name}
                       </span>
-                      {currentAssistant.display_name && (
-                        <span className="font-mono text-[10px] text-slate-400">
-                          ({currentAssistant.name})
-                        </span>
-                      )}
-                      <span className="rounded bg-slate-100 px-1.5 py-0.2 font-mono text-[10px] text-slate-600">
-                        v{currentAssistant.version}
-                      </span>
-                      {currentAssistant.model && (
-                        <span className="rounded-full bg-emerald-50 border border-emerald-200 px-2 py-0.2 font-mono text-[10px] text-emerald-700">
-                          {currentAssistant.model}
-                        </span>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => setShowAsstModal(true)}
-                        title="查看助手详情与依赖"
-                        className="text-slate-400 hover:text-slate-600 text-xs transition"
-                      >
-                        ℹ️
-                      </button>
                     </div>
                     <div className="flex items-center gap-2">
                       <div className="text-[11px] text-slate-400 truncate max-w-sm">
@@ -806,51 +786,7 @@ function ChatHome() {
                       </div>
                       {current && (
                         <>
-                          <select
-                            value={current.model_override || "auto"}
-                            onChange={(e) => void changeSessionModel(e.target.value)}
-                            className="rounded-md border border-slate-200 bg-white px-1.5 py-0.5 text-[10px] text-slate-600 hover:border-indigo-300"
-                            title="会话模型:切换后下一条消息生效(auto=平台智能路由)"
-                          >
-                            <optgroup label="平台网关(默认)">
-                              <option value="auto">⚡ auto(智能路由)</option>
-                              {autoPool.filter((m) => m !== "auto").map((m) => (
-                                <option key={`gw-${m}`} value={m}>{m}</option>
-                              ))}
-                            </optgroup>
-                            {catalog
-                              .filter((m) => m.source === "personal")
-                              .reduce<{ name: string; models: string[] }[]>((groups, m) => {
-                                const g = groups.find((x) => x.name === (m.provider || "导入的端点"));
-                                if (g) g.models.push(m.model);
-                                else groups.push({ name: m.provider || "导入的端点", models: [m.model] });
-                                return groups;
-                              }, [])
-                              .map((g) => (
-                                <optgroup key={g.name} label={`我的供应商 · ${g.name}`}>
-                                  {g.models.map((m) => (
-                                    <option key={`p-${m}`} value={m}>{m}</option>
-                                  ))}
-                                </optgroup>
-                              ))}
-                            {catalog.filter((m) => m.source === "platform").length > 0 && (
-                              <optgroup label="平台共享">
-                                {catalog
-                                  .filter((m) => m.source === "platform")
-                                  .map((m) => (
-                                    <option key={`s-${m.model}`} value={m.model}>{m.model}</option>
-                                  ))}
-                              </optgroup>
-                            )}
-                          </select>
-                          <button
-                            type="button"
-                            onClick={() => setShowProviderModal(true)}
-                            className="rounded-md border border-slate-200 bg-white px-1.5 py-0.5 text-[10px] font-medium text-slate-600 hover:border-indigo-300 hover:text-indigo-600"
-                            title="添加自定义模型供应商(自带 API Key)"
-                          >
-                            +
-                          </button>
+                          {/* 20261022 用户裁决:会话级模型选择器移除,助手与平台统一 auto */}
                         </>
                       )}
                     </div>
@@ -1043,11 +979,6 @@ function ChatHome() {
                   <h3 className="font-bold text-sm text-slate-900">
                     {currentAssistant.display_name || currentAssistant.name}
                   </h3>
-                  <div className="flex items-center gap-1.5 text-xs text-slate-400 font-mono">
-                    <span>{currentAssistant.name}</span>
-                    <span>•</span>
-                    <span>v{currentAssistant.version}</span>
-                  </div>
                 </div>
               </div>
               <button
