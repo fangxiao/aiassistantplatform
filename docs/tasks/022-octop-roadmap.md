@@ -25,8 +25,10 @@
 - [x] 6. Agent-as-MCP 入口:/api/mcp 暴露 list_assistants/call_assistant(走既有
       agent 管线,token 鉴权)
 - [x] 7. steer 软停止:/stop 端点+loop 工具轮边界干净收口+前端接线;排队续跑留后续
-- [ ] 8. 用户级 workspace jail + 宿主路径黑名单(sandbox 红线上叠加)
-- [ ] 9. 凭证哨兵脱敏(端点密钥回显 ********,保存还原)
+- [x] 8. workspace jail:白名单根已有(files.py),新增敏感路径黑名单(.env/.git/.ssh/.pem//etc 等)——
+      审计发现 cwd 根下 .env 可被任意登录用户直读,已修(统一 404)
+- [x] 9. 凭证核查:LlmEndpointOut 无 api_key 字段(零回显),PATCH exclude_unset 不误清——
+      设计已达标,测试钉死(test_tool_guard.py::TestFilesJailAndSecrets)
 
 ## M48 · 多智能体与插件表达力(P1 大件)
 

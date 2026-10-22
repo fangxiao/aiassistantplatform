@@ -122,3 +122,26 @@ class TestLoopGate:
         assert data.get("pending") and data.get("guard")
         assert data["confirm_id"] in tool_guard._PENDING
         assert result.tool_traces[0].result != "DELETE ROWS"  # 未真实执行
+
+
+class TestFilesJailAndSecrets:
+    """M47-8/9:敏感路径黑名单(files)+ 端点凭证零回显(llm)。"""
+
+    def test_sensitive_paths_blocked(self) -> None:
+        from fastapi import HTTPException
+
+        from agentplatform.api.files import _resolve_file_path, _sensitive_path
+
+        for p in [".env", "deploy/.env", "a/.git/config", "~/.ssh/id_rsa", "k.pem", "/etc/passwd"]:
+            assert _sensitive_path(p), p
+            try:
+                _resolve_file_path(p)
+                raise AssertionError(f"未拦截: {p}")
+            except HTTPException as e:
+                assert e.status_code == 404
+
+    def test_endpoint_out_has_no_api_key(self) -> None:
+        # M47-9:凭证零回显(设计 023 加密存储,输出模型无 key 字段)
+        from agentplatform.core.llm.schemas import LlmEndpointOut
+
+        assert "api_key" not in LlmEndpointOut.model_fields

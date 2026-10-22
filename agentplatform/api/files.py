@@ -71,13 +71,35 @@ def _within_roots(p: Path, roots: list[Path]) -> bool:
     return any(p == root or root in p.parents for root in roots)
 
 
+def _sensitive_path(p: str) -> bool:
+    """敏感路径黑名单(M47-8/设计 033):白名单之外先拒。
+
+    cwd 是白名单根之一,仓库 .env(SECRET_KEY)曾可被任意登录用户直读
+    (20261022 审计发现)。名单:密钥/凭据/仓库元数据/系统目录。
+    """
+    import re
+
+    lowered = p.lower()
+    if re.search(
+        r"(^|[/.])(\.env|\.git|\.ssh|\.aws|\.kube)([/.]|$)|\.pem$|\.key$|_secret|credential|/etc/|^/root/|^/proc/|^/sys/|^/dev/",
+        lowered,
+    ):
+        return True
+    return False
+
+
 def _resolve_file_path(raw_path: str) -> Path:
-    """解析并校验文件路径:相对路径在白名单根下查找;绝对路径须落在白名单内。"""
+    """解析并校验文件路径:相对路径在白名单根下查找;绝对路径须落在白名单内。
+
+    敏感路径黑名单先于白名单判定(M47-8);越权与被禁统一 404,不泄露存在性。
+    """
     decoded = unquote(raw_path).strip()
     if decoded.startswith("file://"):
         decoded = decoded[7:]
     if not decoded:
         raise HTTPException(status_code=422, detail="路径为空")
+    if _sensitive_path(decoded):
+        raise HTTPException(status_code=404, detail=f"文件不存在: {raw_path}")
 
     roots = _allowed_roots()
     p = Path(decoded)
