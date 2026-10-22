@@ -658,6 +658,14 @@ async def stream_agent(
     _set_extra_allow(http_allowlist)
     # M48/设计 034:加载本插件钩子模块(路径由 chat 层从 manifest.hooks 解析)
     plugin_hook_mods = await _load_plugin_hook_modules(plugin_hooks)
+    # hub 20261022-1132:进流式循环前收掉事务——LLM 流常超 30s,而 PG
+    # idle_in_transaction_session_timeout=30s 会杀持有事务的连接,此后任何
+    # session 操作都 PendingRollbackError(重试才好)。expire_on_commit=False,
+    # 提交不失效已加载对象;轮末既有 commit 保留兜底。
+    try:
+        await session.commit()
+    except Exception:  # noqa: BLE001 无事务时 commit 为空操作,失败不阻塞
+        await session.rollback()
     # 设计 024 L1.5 簿记:每轮工具消息在 messages 中的索引;只原地改写不增删
     tool_msg_rounds: list[list[int]] = []
     aged_tool_indices: set[int] = set()
