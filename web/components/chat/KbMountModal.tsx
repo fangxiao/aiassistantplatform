@@ -23,7 +23,13 @@ export function KbMountModal({ sessionId, currentKbIds, onClose, onSave }: KbMou
     (async () => {
       try {
         const list = await listKbs();
-        setKbs(list);
+        // 20261022 用户裁决:普通用户挂载弹窗只显示自己的库(私有);
+        // public/shared 由助手自带,不进自选列表(后端 _validate_mounted_kbs 同款收紧)
+        const { getUser } = await import("../../lib/api/auth");
+        const u = getUser();
+        const filtered =
+          u?.role === "user" ? list.filter((k) => k.visibility === "private") : list;
+        setKbs(filtered);
       } catch (err) {
         setError(err instanceof Error ? err.message : String(err));
       } finally {

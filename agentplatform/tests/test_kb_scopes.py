@@ -174,3 +174,28 @@ class TestPluginQuota:
             await add_document_from_text(
                 session, kb, dev_user, title=f"t{i}", content=f"用户库不受助手配额限制(第 {i} 份)"
             )
+
+
+class TestUserMountRestriction:
+    """20261022 用户裁决:普通用户会话挂载仅限自己的库;public/shared 403。"""
+
+    async def test_user_cannot_mount_public(self, session, dev_user, normal_user) -> None:
+        from fastapi import HTTPException
+
+        from agentplatform.api.chat import _validate_mounted_kbs
+        from agentplatform.core.kb.service import create_kb
+
+        pub = await create_kb(
+            session, name="公共", slug=f"pub_{uuid.uuid4().hex[:8]}",
+            owner=dev_user, visibility=KbVisibility.public,
+        )
+        mine = await create_kb(
+            session, name="我的", slug=f"mine_{uuid.uuid4().hex[:8]}", owner=normal_user
+        )
+        with pytest.raises(HTTPException) as ei:
+            await _validate_mounted_kbs(session, [pub.id], normal_user)
+        assert ei.value.status_code == 403
+        # 自己的 private 可挂
+        assert await _validate_mounted_kbs(session, [mine.id], normal_user) == [mine.id]
+        # developer 不受限
+        assert await _validate_mounted_kbs(session, [pub.id], dev_user) == [pub.id]

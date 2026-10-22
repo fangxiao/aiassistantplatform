@@ -85,7 +85,13 @@ async def _ensure_session_owned(
 async def _validate_mounted_kbs(
     session: AsyncSession, kb_ids: list[uuid.UUID], user: User
 ) -> list[uuid.UUID]:
-    """挂载校验:库须存在且当前用户可读(设计 008 §4.2;授权在写入侧把关)。"""
+    """挂载校验:库须存在且当前用户可读(设计 008 §4.2;授权在写入侧把关)。
+
+    20261022 用户裁决:普通用户(user 角色)只能挂**自己的库**(private/个人默认)——
+    public/共享库不经用户自选进入会话,公共语料一律经助手声明(depends_on)或
+    作者挂载(mounted_kb_ids)带入,内容责任随发布审批。developer/admin 不变。
+    """
+    from agentplatform.core.auth.model import UserRole
     from agentplatform.core.kb import service as kb_service
 
     for kid in kb_ids:
@@ -94,6 +100,17 @@ async def _validate_mounted_kbs(
             raise HTTPException(
                 status_code=404,
                 detail={"code": "not_found", "message": "挂载的知识库不存在或不可读"},
+            )
+        if (
+            user.role == UserRole.user
+            and kb.visibility != kb_service.KbVisibility.private
+        ):
+            raise HTTPException(
+                status_code=403,
+                detail={
+                    "code": "forbidden_mount",
+                    "message": "普通用户仅可挂载自己的知识库;公共/共享库由助手自带",
+                },
             )
     return kb_ids
 
