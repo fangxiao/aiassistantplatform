@@ -30,7 +30,7 @@ import {
   fetchAutoPool,
   setSessionModel,
 } from "../lib/api/chat";
-import { apiGet, apiPost } from "../lib/api/client";
+import { API_BASE, apiGet, apiPost } from "../lib/api/client";
 import { getUser, isAuthed } from "../lib/api/auth";
 import type {
   AssistantInfo,
@@ -242,9 +242,14 @@ function ChatHome() {
   // 打磨②:流式中断
   const abortRef = React.useRef<AbortController | null>(null);
   const handleStop = useCallback(() => {
+    // M47-7/设计 032:先置软停止位(服务端在工具轮边界干净收口),再断流;
+    // 断连兜底仍走服务端 CancelledError→partial 路径
+    if (current?.id) {
+      void fetch(`${API_BASE}/chat/sessions/${current.id}/stop`, { method: "POST" }).catch(() => undefined);
+    }
     abortRef.current?.abort();
     abortRef.current = null;
-  }, []);
+  }, [current]);
 
   // 打磨②:重新生成最后一条助手回复
   const handleRegenerate = useCallback(

@@ -43,6 +43,7 @@ from agentplatform.core.agent.notify_tool import NOTIFY_TOOL_ID
 from agentplatform.core.agent.notify_tool import run as notify_run
 from agentplatform.core.agent.doc_view import DOC_VIEW_TOOL_ID
 from agentplatform.core.agent.doc_view import run as doc_view_run
+from agentplatform.core.agent.steer import stop_requested
 from agentplatform.core.agent.web_search import WEB_SEARCH_TOOL_ID
 from agentplatform.core.agent.web_search import run as web_search_run
 from agentplatform.core.kb.search_tool import KB_SEARCH_TOOL_ID, run_kb_search
@@ -989,6 +990,11 @@ async def stream_agent(
 
         # 设计 024 L1.5:本轮工具消息索引并入簿记(无工具轮记空表,保持 1 基轮号对齐)
         tool_msg_rounds.append(round_tool_indices)
+        # M47-7/设计 032:软停止——用户显式请求停止时,在工具轮边界干净收口
+        # (在途工具已完成、正文按已产出 finalize),不再让传输层吃 CancelledError
+        if stop_requested(chat_session_id):
+            yield AgentEvent(type="delta", text="\n\n*(已按用户要求停止)*")
+            break
         # M44/设计 027:doc_view 页图注入——「系统注入 user 消息 + image_url 多部分」
         # (与 _FINAL_ROUND_NOTICE 同款注入通道),下一轮模型直接看图;
         # 多模态路由由 chat 层按会话含 PDF 预先切换(设计 012)

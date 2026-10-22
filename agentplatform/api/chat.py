@@ -1045,3 +1045,17 @@ async def view_shared(
         "messages": msgs,
         "assistant": assistant,
     }
+
+
+@router.post("/sessions/{sid}/stop")
+async def stop_generation(
+    sid: uuid.UUID,
+    session: AsyncSession = Depends(get_db_session),
+    user: User = Depends(get_current_user),
+) -> dict:
+    """软停止(M47-7/设计 032):请求在工具轮边界干净收口,不掐在途生成。"""
+    await _ensure_session_owned(session, sid, user.id)
+    from agentplatform.core.agent.steer import clear_stop, request_stop
+
+    ok = request_stop(str(sid))
+    return {"ok": ok, "hint": "将在当前工具完成后停止" if ok else "该会话当前无在途运行标记"}
