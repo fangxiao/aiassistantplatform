@@ -24,15 +24,17 @@ export function PersonaSelect({ onDone }: { onDone: () => void }) {
   };
 
   const save = async () => {
-    if (selected.size === 0) return; // 不选 = general(通用)
     setBusy(true);
     try {
-      await apiPatch("/auth/me/personas", { personas: Array.from(selected) });
-      const u = getUser();
-      if (u) {
-        const updated = { ...u, personas: Array.from(selected) };
-        setUser(updated);
+      if (selected.size > 0) {
+        await apiPatch("/auth/me/personas", { personas: Array.from(selected) });
+        const u = getUser();
+        if (u) {
+          const updated = { ...u, personas: Array.from(selected) };
+          setUser(updated);
+        }
       }
+      // 不选 = general(通用):跳过保存直接进入(修复:此前提前 return,弹窗关不掉)
     } catch {
       // 保存失败不阻断,下次可再改
     } finally {
