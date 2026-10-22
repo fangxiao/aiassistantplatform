@@ -31,7 +31,7 @@ def _load(template_id: str) -> dict:
     }
 
 
-for _tid in ("starter", "weekly-report", "doc-summarizer", "web-digest"):
+for _tid in ("starter", "weekly-report", "doc-summarizer", "web-digest", "domain-expert"):
     try:
         TEMPLATES[_tid] = _load(_tid)
     except FileNotFoundError:

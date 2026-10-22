@@ -34,7 +34,8 @@
 
 - [x] 10. 插件 hook kind:plugin.yaml hooks 声明,before_llm/after_tool 会话级生效(设计 034)
 - [x] 11. 团队派发 v1(设计 035):编制声明+tool:team_dispatch+成员子会话完整管线+深度 1 防递归;异步/房间流式留 v2
-- [ ] 12. 专家即文件包:助手模板目录规范(人格/技能/引导)+发布快照
+- [x] 12. 专家模板 domain-expert(SOUL/IDENTITY/快捷指令三段式,init --template 即用)
+      + 发布快照导出 GET /plugins/{id}/export(owner/admin,载荷可重部署)——设计 036
 
 ## M48.5 · 个人工作空间(hub 20261022-1007,用户裁决一二期全做)
 

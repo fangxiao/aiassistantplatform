@@ -265,3 +265,18 @@ async def plugin_ui_asset(
     if mime is None or not target.is_file():
         raise HTTPException(status_code=404, detail={"message": "不存在"})
     return Response(content=target.read_text(encoding="utf-8"), media_type=mime)
+
+
+@router.get("/{plugin_id}/export")
+async def export_plugin(
+    plugin_id: uuid.UUID,
+    session: AsyncSession = Depends(get_session),
+    user: User = Depends(require_developer),
+) -> dict:
+    """导出为可重部署清单(M48/设计 036,Octop 发布快照吸收)。
+
+    manifest 原文即部署载荷(含代码字符串)——他人拿到即可 POST /plugins/deploy
+    复刻同名助手;仅 owner/admin 可导出(内容随审批流转,防未审内容外流)。
+    """
+    plugin = await _get_owned_plugin(plugin_id, session, user)
+    return plugin.manifest or {}

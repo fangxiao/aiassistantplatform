@@ -93,3 +93,20 @@ class TestUiAssetEndpoint:
         with pytest.raises(HTTPException) as ei:
             await plugin_ui_asset(f"nope-{uuid.uuid4().hex[:6]}", "ui/dist/index.js", session, user)
         assert ei.value.status_code == 404
+
+
+class TestExportTemplate:
+    """M48/设计 036:发布快照导出(owner 可导,载荷可重部署)。"""
+
+    async def test_owner_export_returns_manifest(self, session: AsyncSession) -> None:
+        from agentplatform.api.plugins import export_plugin
+        from agentplatform.core.plugin.model import Plugin, PluginReviewStatus
+
+        dev = await create_user(session, f"exp-{uuid.uuid4()}@t.dev", "password123", UserRole.developer)
+        p = Plugin(name=f"exp-{uuid.uuid4().hex[:6]}", version="1.0.0",
+                   manifest={"name": "x", "version": "1.0.0"}, owner_id=str(dev.id),
+                   review_status=PluginReviewStatus.approved)
+        session.add(p)
+        await session.commit()
+        out = await export_plugin(p.id, session, dev)
+        assert out.get("name") == "x"
