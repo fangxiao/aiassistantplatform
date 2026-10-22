@@ -70,10 +70,22 @@ async def deploy(
     session: AsyncSession = Depends(get_session),
     user: User = Depends(require_developer),
 ) -> PluginOut:
+    from agentplatform.config import settings as _settings
+
+    if not _settings.plugin_remote_deploy_enabled:
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "code": "deploy_disabled",
+                "message": "远程部署暂未开放:平台稳定后将经开发者资质审核开放(官方助手由平台发布)",
+            },
+        )
     """部署插件:依赖校验通过后登记插件及其自有 skill/tool。
 
     ADR 0007:插件名全局唯一,同名重部署原地覆盖(保留 UUID 与历史会话)。
     ADR 0008:部署默认 pending_review,admin 审批后方全员可见。
+    20261022 用户裁决:远程部署初期关闭(plugin_remote_deploy_enabled=False),
+    开发者申请制+资质审核后开放;官方插件经服务端目录播种。
     """
     try:
         plugin = await deploy_plugin(session, payload, owner_id=str(user.id))

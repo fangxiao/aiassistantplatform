@@ -128,6 +128,12 @@ async def client(session: AsyncSession) -> AsyncIterator[AsyncClient]:
     """
     user = await create_user(session, f"unit-{id(session)}@test.dev", "password123", UserRole.admin)
     await session.commit()
+    # 20261022 用户裁决:远程部署默认关闭——单测域打开以覆盖部署链路
+    # (默认关闭的行为由 test_plugins_api 钉死)
+    from agentplatform.config import settings as _s
+
+    _orig_deploy = _s.plugin_remote_deploy_enabled
+    _s.plugin_remote_deploy_enabled = True
 
     app.dependency_overrides[get_session] = lambda: session
     app.dependency_overrides[get_current_user] = lambda: user

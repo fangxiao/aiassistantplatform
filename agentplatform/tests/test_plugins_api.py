@@ -29,6 +29,21 @@ async def seeded_client(client: AsyncClient, session: AsyncSession):
     yield client
 
 
+class TestDeployGate:
+    async def test_remote_deploy_disabled_by_default(
+        self, client: AsyncClient, monkeypatch
+    ) -> None:
+        """20261022 用户裁决:远程部署默认关闭(开发者资质审核后开放)。"""
+        from agentplatform.config import settings
+
+        monkeypatch.setattr(settings, "plugin_remote_deploy_enabled", False)
+        resp = await client.post("/api/plugins/deploy", json=MANIFEST)
+        assert resp.status_code == 403
+        body = resp.json()
+        msg = str(body.get("detail") or body.get("message") or body)
+        assert "暂未开放" in msg
+
+
 class TestDeploy:
     async def test_deploy_success(self, seeded_client: AsyncClient) -> None:
         resp = await seeded_client.post("/api/plugins/deploy", json=MANIFEST)

@@ -37,8 +37,9 @@ async def deploy_official_plugins(session: AsyncSession) -> int:
             continue
         try:
             manifest = PluginManifest(**_load_yaml(yaml_path))
-            if not _is_official_manifest(manifest):
-                continue
+            # 20261022 用户裁决:目录内全部视为官方出品(不再按 author 关键字过滤)
+            if not getattr(manifest, "author", None):
+                manifest.author = "AgentPlatform Official"
             await deploy_plugin(session, manifest, owner_id=None)
             deployed += 1
             logger.info("官方插件已部署: %s v%s", manifest.name, manifest.version)

@@ -2,6 +2,7 @@
 
 import React, { useEffect, useState } from "react";
 import { listKbs } from "../../lib/api/kb";
+import { apiGet } from "../../lib/api/client";
 import { putKbMounts } from "../../lib/api/workbench";
 import type { KbInfo } from "../../lib/types";
 
@@ -18,6 +19,12 @@ interface KbMountModalProps {
 export function KbMountModal({ sessionId, currentKbIds, onClose, onSave, assistantKbIds }: KbMountModalProps) {
   const [kbs, setKbs] = useState<KbInfo[]>([]);
   const [checked, setChecked] = useState<Set<string>>(new Set(currentKbIds));
+  // 设计 040:初始勾选 = 会话挂载 ∪ 用户级默认(挂一次,新会话弹窗即见已勾)
+  useEffect(() => {
+    void apiGet<{ kb_ids: string[] }>("/auth/me/kb-mounts")
+      .then((d) => setChecked(new Set([...currentKbIds, ...(d.kb_ids || [])])))
+      .catch(() => undefined);
+  }, []);
   // 助手自带(插件层)知识库:只读展示,检索链路自动生效(设计 026/挂载透明化)
   const assistantKbs = (kbs || []).filter((k) => assistantKbIds?.includes(k.id));
   const [loading, setLoading] = useState(true);

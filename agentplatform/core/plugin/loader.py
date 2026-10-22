@@ -44,7 +44,8 @@ async def deploy_plugin(
     # settings.plugin_review_required=True 恢复 ADR 0008 审批制
     from agentplatform.config import settings as _settings
 
-    # M35:官方插件(author 含 AgentPlatform/Official)免审批
+    # M35 官方判定;20261022 用户裁决:远程部署已关,服务端目录播种全部官方
+    # (official.py 已统一补 author),此处关键字判定保持兼容
     _is_official = "official" if any(
         kw in (manifest.author or "") for kw in ("AgentPlatform", "Official", "官方")
     ) else "community"
