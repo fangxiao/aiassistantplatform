@@ -7,7 +7,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from agentplatform.config import settings
-from agentplatform.core.memory.model import UserMemory
+from agentplatform.core.memory.model import MemoryLayer, UserMemory
 
 
 async def list_memories(db: AsyncSession, user_id: str, limit: int | None = None) -> list[UserMemory]:
@@ -20,7 +20,9 @@ async def list_memories(db: AsyncSession, user_id: str, limit: int | None = None
     return list(rows)
 
 
-async def add_memory(db: AsyncSession, user_id: str, content: str) -> UserMemory:
+async def add_memory(
+    db: AsyncSession, user_id: str, content: str, layer: str = "fact"
+) -> UserMemory:
     """新增记忆(内容清洗 + 每用户上限;超出时淘汰最旧)。"""
     content = (content or "").strip()
     if not content:
@@ -39,7 +41,10 @@ async def add_memory(db: AsyncSession, user_id: str, content: str) -> UserMemory
         )
         if oldest is not None:
             await db.delete(oldest)
-    row = UserMemory(user_id=str(user_id), content=content)
+    row = UserMemory(
+        user_id=str(user_id), content=content,
+        layer=MemoryLayer(layer) if layer in ("fact", "episode") else MemoryLayer.fact,
+    )
     db.add(row)
     await db.flush()
     return row
@@ -61,7 +66,52 @@ async def clear_all(db: AsyncSession, user_id: str) -> int:
     return result.rowcount or 0
 
 
-async def memories_for_prompt(db: AsyncSession, user_id: str, limit: int = 20) -> list[str]:
-    """注入 system prompt 的记忆文本(最近 limit 条)。"""
-    rows = await list_memories(db, str(user_id), limit=limit)
-    return [r.content for r in rows]
+async def memories_for_prompt(
+    db: AsyncSession, user_id: str, limit: int = 20, query: str | None = None
+) -> list[str]:
+    """注入 system prompt 的记忆文本(M51-7 分层召回)。
+
+    - fact 层:稳定偏好/事实,注入全量(≤limit);
+    - episode 层:事件记忆,有 query 时按相似(ILIKE 关键词)取前 5,
+      无 query 取最近 5——稳定记忆打底,事件记忆按需补充。
+    """
+    from sqlalchemy import and_, desc, or_, select
+
+    from agentplatform.core.memory.model import MemoryLayer, UserMemory
+
+    uid = str(user_id)
+    facts = (
+        await db.scalars(
+            select(UserMemory)
+            .where(UserMemory.user_id == uid, UserMemory.layer == MemoryLayer.fact)
+            .order_by(desc(UserMemory.created_at))
+            .limit(limit)
+        )
+    ).all()
+
+    ep_stmt = select(UserMemory).where(
+        UserMemory.user_id == uid, UserMemory.layer == MemoryLayer.episode
+    )
+    if query:
+        # 无嵌入基础设施:ILIKE 词级匹配(每词 OR),够用且零依赖
+        # 中文无空格分词:退化为 2-gram 滑窗(信贷/贷审/审批/批排/排查),英文按词
+        words = query.split()
+        keywords = []
+        if len(words) > 1:
+            keywords = [w for w in words if len(w) >= 2][:6]
+        else:
+            q = query.replace(" ", "")
+            keywords = [q[i : i + 2] for i in range(len(q) - 1)][:6]
+        if keywords:
+            ep_stmt = ep_stmt.where(
+                or_(*[UserMemory.content.ilike(f"%{w}%") for w in keywords])
+            )
+    episodes = (
+        await db.scalars(ep_stmt.order_by(desc(UserMemory.created_at)).limit(5))
+    ).all()
+
+    out = [r.content for r in facts]
+    if episodes:
+        out.append("〔近期相关事件〕")
+        out.extend(f"- {r.content}" for r in episodes)
+    return out

@@ -306,3 +306,26 @@ class TestBackup:
         assert len(bs.list_backups()) == 5  # 保留最近 5,旧的连带归档删掉
         files = list(tmp_path.glob("*.tar.gz"))
         assert len(files) == 5
+
+
+class TestMemoryLayers:
+    """M51-7 记忆分层:fact 全量 + episode 按相关检索。"""
+
+    async def test_layered_recall(self, session: AsyncSession) -> None:
+        from agentplatform.core.memory import service as mem
+
+        uid = f"mem-{uuid.uuid4().hex[:8]}"
+        await mem.add_memory(session, uid, "偏好简洁回答")  # 默认 fact
+        await mem.add_memory(session, uid, "上周完成了信贷审批流程梳理", layer="episode")
+        await mem.add_memory(session, uid, "上月团建去了莫干山", layer="episode")
+        await session.commit()
+
+        # 无 query:fact 全量 + episode 最近(列表元素是整句,in 是子串检查需 join)
+        base = "\n".join(await mem.memories_for_prompt(session, uid))
+        assert "偏好简洁回答" in base and "信贷" in base and "团建" in base
+
+        # 有 query:episode 按关键词过滤(团建不命中「信贷」)
+        focused = "\n".join(await mem.memories_for_prompt(session, uid, query="信贷审批排查"))
+        assert "信贷" in focused
+        assert "团建" not in focused
+        assert "偏好简洁回答" in focused  # fact 恒在
