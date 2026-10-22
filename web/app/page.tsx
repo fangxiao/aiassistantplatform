@@ -410,7 +410,11 @@ function ChatHome() {
         patch((m) => ({
           ...m,
           resumable: !aborted ? (m.resumable ?? "latest") : m.resumable,
-          text: aborted ? m.text || "[已中断]" : m.text + `\n\n[错误] ${String(e)}`,
+          // hub 20261022-1705:连接静默断开(推理模型长静默被掐)时不再伪装成报错——
+          // 服务端大概率仍在生成并会落库,引导刷新查看
+          text: aborted
+            ? m.text || "[已中断]"
+            : m.text + "\n\n[连接中断——生成可能仍在后台进行,稍后刷新本会话查看结果]",
         }));
       } finally {
         setStreaming(false);

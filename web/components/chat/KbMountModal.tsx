@@ -17,7 +17,8 @@ interface KbMountModalProps {
 
 /** 会话挂载知识库选择器 (M12, T12.13):勾选当前用户可见的库,PATCH 会话 mounted_kb_ids。 */
 export function KbMountModal({ sessionId, currentKbIds, onClose, onSave, assistantKbIds }: KbMountModalProps) {
-  const [kbs, setKbs] = useState<KbInfo[]>([]);
+  const [kbs, setKbs] = useState<KbInfo[]>([]); // 全量可见列表(助手自带区用)
+  const [mountable, setMountable] = useState<KbInfo[]>([]); // 可勾选列表(按角色过滤)
   const [checked, setChecked] = useState<Set<string>>(new Set(currentKbIds));
   // 设计 040:初始勾选 = 会话挂载 ∪ 用户级默认(挂一次,新会话弹窗即见已勾)
   useEffect(() => {
@@ -39,9 +40,9 @@ export function KbMountModal({ sessionId, currentKbIds, onClose, onSave, assista
         // public/shared 由助手自带,不进自选列表(后端 _validate_mounted_kbs 同款收紧)
         const { getUser } = await import("../../lib/api/auth");
         const u = getUser();
-        const filtered =
-          u?.role === "user" ? list.filter((k) => k.visibility === "private") : list;
-        setKbs(filtered);
+        setKbs(list);
+        // 20261022 用户裁决:普通用户可勾选区仅自己的库;助手自带(public)经只读区展示,不受此滤
+        setMountable(u?.role === "user" ? list.filter((k) => k.visibility === "private") : list);
       } catch (err) {
         setError(err instanceof Error ? err.message : String(err));
       } finally {
@@ -63,7 +64,7 @@ export function KbMountModal({ sessionId, currentKbIds, onClose, onSave, assista
     setSaving(true);
     try {
       // 仅保留仍然可见的库,避免挂载已不可读的库
-      const visibleIds = new Set(kbs.map((k) => k.id));
+      const visibleIds = new Set(mountable.map((k) => k.id));
       const nextIds = Array.from(checked).filter((id) => visibleIds.has(id));
       await onSave(nextIds);
       // 设计 040:同步写用户级默认挂载(挂一次,以后新会话自动带上)
@@ -110,7 +111,7 @@ export function KbMountModal({ sessionId, currentKbIds, onClose, onSave, assista
         <div className="max-h-72 overflow-y-auto space-y-1.5">
           {loading ? (
             <div className="py-8 text-center text-xs text-slate-400">加载知识库列表...</div>
-          ) : kbs.length === 0 ? (
+          ) : mountable.length === 0 && assistantKbs.length === 0 ? (
             <div className="py-8 text-center text-xs text-slate-400">
               暂无可用知识库，请先前往「知识库」页面创建
             </div>

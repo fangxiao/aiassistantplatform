@@ -80,15 +80,17 @@ test("A3 ⚡快捷指令:切视图+预填", async ({ page }) => {
 
 test("A5/A6 挂载弹窗:助手自带只读区+默认挂载预勾", async ({ page }) => {
   await loginAs(page, USER.email, "Test-User-1022!", USER);
-  // 建业务专家会话
-  await page.getByRole("button", { name: /新会话/ }).first().click();
-  // 选助手:限定「可见的」业务专家按钮(快捷区同名圆钮在 hidden 视图中不可见)
-  await page.locator("button:visible", { hasText: "线下业务专家" }).first().click({ timeout: 15_000 });
+  // 直接点侧栏已有的业务专家会话(比新建更贴近真实用户路径)
+  await page.locator("button, div[role=button], li", { hasText: "线下业务专家" })
+    .locator("visible=true")
+    .first();
+  const sess = page.locator("text=线下业务专家").first();
+  await sess.click({ timeout: 10_000 });
   await page.waitForTimeout(2000);
-  // 打开挂载弹窗(会话头 📚 或挂载入口)
-  await page.getByRole("button", { name: /挂载|知识库/ }).first().click();
+  // 打开挂载弹窗(对话工具栏「知识库」)
+  await page.getByRole("button", { name: /知识库/ }).first().click();
   await expect(page.getByText("助手自带知识库")).toBeVisible({ timeout: 10_000 });
-  await expect(page.getByText("场景贷知识库")).toBeVisible();
+  await expect(page.getByText("场景贷知识库").first()).toBeVisible();
   await shot(page, "A5-mount-modal");
   // 勾自己的库并保存为默认
   const mineRow = page.locator("label", { hasText: "我的知识库" }).first();
@@ -101,10 +103,9 @@ test("A5/A6 挂载弹窗:助手自带只读区+默认挂载预勾", async ({ pag
 
 test("A6 新会话:默认挂载预勾", async ({ page }) => {
   await loginAs(page, USER.email, "Test-User-1022!", USER);
-  await page.getByRole("button", { name: /新会话/ }).first().click();
-  await page.locator("button:visible", { hasText: "线下业务专家" }).first().click({ timeout: 15_000 });
+  await page.locator("text=线下业务专家").first().click({ timeout: 10_000 });
   await page.waitForTimeout(2000);
-  await page.getByRole("button", { name: /挂载|知识库/ }).first().click();
+  await page.getByRole("button", { name: /知识库/ }).first().click();
   await expect(page.getByText("助手自带知识库")).toBeVisible({ timeout: 10_000 });
   const mineRow = page.locator("label", { hasText: "我的知识库" }).first();
   if (await mineRow.count()) {

@@ -259,3 +259,23 @@ class TestImageUrlValidation:
             json={"content": "看", "images": ["https://evil.example.com/steal.png"]},
         )
         assert resp.status_code == 422
+
+
+class TestSseHeartbeat:
+    """hub 20261022-1705:长静默期 SSE 心跳(推理模型 578s 深思考掐连根治)。"""
+
+    async def test_ping_emitted_on_silence(self) -> None:
+        import asyncio
+
+        from agentplatform.api.chat import _with_sse_heartbeat_agen
+
+        async def slow_stream():
+            yield "event: delta\ndata: {}\n\n"
+            await asyncio.sleep(0.35)  # 超过测试用 0.1s 心跳间隔 → 应出 ping
+            yield "event: done\ndata: {}\n\n"
+
+        out = []
+        async for chunk in _with_sse_heartbeat_agen(slow_stream(), interval_s=0.1):
+            out.append(chunk)
+        assert any(c.startswith(": ping") for c in out)
+        assert len([c for c in out if "delta" in c]) == 1  # 真实事件不被吞

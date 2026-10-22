@@ -356,6 +356,26 @@ async def _record_round_trace(
         _log.getLogger(__name__).warning("agent_round_trace 写入失败 session=%s", sid)
 
 
+
+async def _with_sse_heartbeat_agen(stream, interval_s: float = 15.0):
+    """SSE 心跳包装(hub 20261022-1705):长静默期(推理模型 578s 深思考)定期
+    下发 SSE 注释帧 ``: ping``,防浏览器/代理读超时静默掐断连接。
+
+    注释帧不产生 event,前端解析器自动忽略,仅维持 TCP 字节流。
+    """
+    import asyncio as _a
+
+    ait = stream.__aiter__()
+    while True:
+        try:
+            chunk = await _a.wait_for(ait.__anext__(), timeout=interval_s)
+            yield chunk
+        except StopAsyncIteration:
+            return
+        except _a.TimeoutError:
+            yield ": ping\n\n"
+
+
 async def _checkpointed_agent_sse(
     session: AsyncSession,
     sid: uuid.UUID,
@@ -639,8 +659,8 @@ async def send_message(
         agent_events = agent_stream_for_session(
             session, sid, payload.content, images=payload.images, docs=payload.docs
         )
-        async for chunk in _checkpointed_agent_sse(
-            session, sid, agent_events, title_source=payload.content
+        async for chunk in _with_sse_heartbeat_agen(
+            _checkpointed_agent_sse(session, sid, agent_events, title_source=payload.content)
         ):
             yield chunk
 
@@ -836,8 +856,8 @@ async def continue_after_interaction(
             agent_events = agent_stream_for_session(
                 session, sid, directive, save_input=False, prior_history=history
             )
-            async for chunk in _checkpointed_agent_sse(
-                session, sid, agent_events, draft=target, is_resume=True
+            async for chunk in _with_sse_heartbeat_agen(
+                _checkpointed_agent_sse(session, sid, agent_events, draft=target, is_resume=True)
             ):
                 yield chunk
 
@@ -860,7 +880,7 @@ async def continue_after_interaction(
             if b.get("type") == "markdown":
                 content = (b.get("data") or {}).get("text", "")
         agent_events = agent_stream_for_session(session, sid, content, save_input=False)
-        async for chunk in _checkpointed_agent_sse(session, sid, agent_events):
+        async for chunk in _with_sse_heartbeat_agen(_checkpointed_agent_sse(session, sid, agent_events)):
             yield chunk
 
     return StreamingResponse(
@@ -911,7 +931,7 @@ async def resume_interrupted(
                 save_input=False,
                 prior_history=history[:-1] if history else [],
             )
-            async for chunk in _checkpointed_agent_sse(session, sid, agent_events):
+            async for chunk in _with_sse_heartbeat_agen(_checkpointed_agent_sse(session, sid, agent_events)):
                 yield chunk
 
         return StreamingResponse(
@@ -934,7 +954,7 @@ async def resume_interrupted(
             save_input=False,
             prior_history=history,
         )
-        async for chunk in _checkpointed_agent_sse(session, sid, agent_events, draft=draft, is_resume=True):
+        async for chunk in _with_sse_heartbeat_agen(_checkpointed_agent_sse(session, sid, agent_events, draft=draft, is_resume=True)):
             yield chunk
 
     return StreamingResponse(
