@@ -9,6 +9,7 @@ parse_document 只提 PDF 文本,内嵌架构图/流程图对模型不可见;本
 """
 
 import base64
+import re
 import hashlib
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
