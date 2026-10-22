@@ -93,6 +93,7 @@ async def db_engine():
     import agentplatform.core.agent.action_log  # noqa: F401
     import agentplatform.core.agent.trace_model  # noqa: F401
     import agentplatform.core.artifacts.model  # noqa: F401
+    import agentplatform.core.files.model  # noqa: F401
     import agentplatform.core.storage.service  # noqa: F401(含 plugin_data 模型)
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.drop_all)

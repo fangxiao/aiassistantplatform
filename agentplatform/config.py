@@ -58,6 +58,8 @@ class Settings(BaseSettings):
     kb_plugin_max_docs: int = 1000
     # doc_view 单次渲染页数上限(设计 027:懒加载,只为被追问的页付费)
     doc_view_max_pages: int = 3
+    # 个人工作空间配额(M48.5/设计 037:上传+助手产出合计)
+    storage_quota_mb: int = 200
     # 20261017:调度器开关——本地开发机必须关闭,否则与云端生产调度器
     # 双执行同一批用户任务(重复运行/重复推送/竞态写状态,20261017 凌晨实证)
     scheduler_enabled: bool = True

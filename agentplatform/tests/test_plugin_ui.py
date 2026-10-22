@@ -110,3 +110,52 @@ class TestExportTemplate:
         await session.commit()
         out = await export_plugin(p.id, session, dev)
         assert out.get("name") == "x"
+
+
+class TestPersonalSpace:
+    """M48.5/设计 037 一期:保存文档/配额/空间用量。"""
+
+    async def test_save_and_space(self, session: AsyncSession) -> None:
+        from agentplatform.api.files import my_space, save_message_as_doc, SaveMessageIn
+        from agentplatform.core.message.model import Message, MessageRole
+        from agentplatform.core.session.model import Session
+
+        u = await create_user(session, f"sp-{uuid.uuid4()}@t.dev", "p", UserRole.user)
+        s = Session(user_id=str(u.id), title="空间测试")
+        session.add(s)
+        await session.flush()
+        m = Message(session_id=s.id, role=MessageRole.assistant,
+                    blocks=[{"type": "markdown", "data": {"text": "# 方案\n正文内容……"}}])
+        session.add(m)
+        await session.commit()
+
+        out = await save_message_as_doc(SaveMessageIn(session_id=s.id, message_id=m.id), session, u)
+        assert out["ok"] and out["filename"].endswith(".md")
+        from pathlib import Path
+
+        assert Path(out["path"]).read_text(encoding="utf-8").startswith("# 方案")
+
+        space = await my_space(session, u)
+        assert space["quota_bytes"] == 200 * 1024 * 1024
+        assert any(g["kind"] == "doc" for g in space["generated"])
+
+    async def test_quota_rejected(self, session: AsyncSession, monkeypatch) -> None:
+        from agentplatform.api.files import SaveMessageIn, save_message_as_doc
+        from agentplatform.config import settings as _st
+        from agentplatform.core.message.model import Message, MessageRole
+        from agentplatform.core.session.model import Session
+
+        monkeypatch.setattr(_st, "storage_quota_mb", 0)
+        u = await create_user(session, f"sp2-{uuid.uuid4()}@t.dev", "p", UserRole.user)
+        s = Session(user_id=str(u.id))
+        session.add(s)
+        await session.flush()
+        m = Message(session_id=s.id, role=MessageRole.assistant,
+                    blocks=[{"type": "markdown", "data": {"text": "x" * 1024}}])
+        session.add(m)
+        await session.commit()
+        from fastapi import HTTPException
+
+        with pytest.raises(HTTPException) as ei:
+            await save_message_as_doc(SaveMessageIn(session_id=s.id, message_id=m.id), session, u)
+        assert ei.value.status_code == 400

@@ -891,6 +891,12 @@ function ChatHome() {
             onContinue={(m) => {
               if (m.truncated) void handleContinueTruncated(m.id);
             }}
+            onSaveDoc={(m) => {
+              if (!current) return;
+              void apiPost("/files/save-message", { session_id: current.id, message_id: m.id })
+                .then(() => alert("已保存到个人工作空间(我的文件页可见)"))
+                .catch((e) => alert(`保存失败: ${e instanceof Error ? e.message : e}`));
+            }}
             onRegenerate={() => void handleRegenerate(messages[messages.length - 1]?.id ?? "")}
             onSaveToKb={(content) =>
               setKbSaveTarget({ content, source: { app: "platform", session_id: current?.id } })

@@ -39,7 +39,7 @@
 
 ## M48.5 · 个人工作空间(hub 20261022-1007,用户裁决一二期全做)
 
-- [ ] 21. 一期:消息卡「💾 保存为文档」(markdown 落盘 uploads + artifacts 登记
+- [x] 21. 一期(设计 037):save-message+space 端点+SpacePanel+200MB 配额;原计划:消息卡「💾 保存为文档」(markdown 落盘 uploads + artifacts 登记
       kind=doc)+ /files 双分组(我上传的/助手生成的)+ 200MB 用户配额与容量条
 - [ ] 22. 二期:工具级文件产出(助手直接生成 .xlsx/.md 归档为该用户 Artifact)
       + 个人库一键同步(产出物→沉淀→自动挂载检索闭环)

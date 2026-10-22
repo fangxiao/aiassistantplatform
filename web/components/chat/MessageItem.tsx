@@ -77,6 +77,7 @@ interface MessageItemProps {
   isStreaming?: boolean;
   isLast?: boolean;
   onRegenerate?: () => void;
+  onSaveDoc?: () => void; // M48.5:保存为文档到个人空间
   onResume?: () => void;
   onContinue?: () => void;
   onInteract?: (action: string, value: any, args?: Record<string, any>) => void;
@@ -88,6 +89,7 @@ export default function MessageItem({
   isStreaming = false,
   isLast = false,
   onRegenerate,
+  onSaveDoc,
   onResume,
   onContinue,
   onInteract,
@@ -265,6 +267,17 @@ export default function MessageItem({
                 title="该回复因连接中断未完成,点击从断点继续(已完成内容不重复生成)"
               >
                 ⚡ 从断点续跑
+              </button>
+            )}
+            {/* M48.5:保存为文档(个人空间归档,设计 037) */}
+            {!isStreaming && message.role === "assistant" && hasText && onSaveDoc && (
+              <button
+                type="button"
+                onClick={onSaveDoc}
+                className="mt-2 mr-2 inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-[10px] text-slate-500 transition hover:border-emerald-300 hover:text-emerald-600"
+                title="把本条内容保存为文档,归档到个人工作空间"
+              >
+                💾 存文档
               </button>
             )}
             {/* 打磨②:最后一条助手回复可重新生成 */}

@@ -19,6 +19,7 @@ from pathlib import Path
 from urllib.parse import unquote, urlencode
 
 from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile
+from sqlalchemy.ext.asyncio import AsyncSession as _AsyncSession
 from pydantic import BaseModel
 from sqlalchemy import select as _select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -234,7 +235,7 @@ async def sign_file_url(
 @router.post("/upload")
 async def upload_image(
     file: UploadFile,
-    db: AsyncSession = Depends(get_session),
+    db: _AsyncSession = Depends(get_session),
     user: User = Depends(get_current_user),
 ) -> dict:
     """打磨④:对话图片上传——对象存储化(dataURL 不再直存消息表)。
@@ -432,4 +433,136 @@ async def ingest_to_kb(
         "kb_id": str(kb.id),
         "kb_name": kb.name,
         "personal_default": bool(kb.personal_default),
+    }
+
+
+# ── M48.5/设计 037:个人工作空间一期(保存文档/配额/双分组) ────────────────────
+
+
+class SaveMessageIn(BaseModel):
+    session_id: uuid.UUID
+    message_id: uuid.UUID
+
+
+def _quota_bytes() -> int:
+    from agentplatform.config import settings
+
+    return settings.storage_quota_mb * 1024 * 1024
+
+
+async def _used_bytes(db: AsyncSession, user_id: str) -> int:
+    """个人空间已用:user_files(上传)+ artifacts 文件类(doc/html/image)本体大小。"""
+    from pathlib import Path as _P
+
+    from sqlalchemy import select as _sel
+
+    from agentplatform.core.artifacts.model import Artifact
+    from agentplatform.core.files.model import UserFile
+
+    used = 0
+    for row in await session_scalars_or_empty(db, _sel(UserFile.path).where(UserFile.user_id == str(user_id))):
+        p = _P(str(row)) if row else None
+        if p and p.is_file():
+            used += p.stat().st_size
+    for row in await session_scalars_or_empty(
+        db,
+        _sel(Artifact.path).where(Artifact.user_id == (uuid.UUID(user_id) if isinstance(user_id, str) and len(user_id) == 36 else user_id)),
+    ):
+        p = _P(str(row)) if row else None
+        if p and p.is_file():
+            used += p.stat().st_size
+    return used
+
+
+async def session_scalars_or_empty(db, stmt):
+    try:
+        return list(await db.scalars(stmt))
+    except Exception:  # noqa: BLE001 计量失败不阻塞
+        return []
+
+
+@router.post("/save-message")
+async def save_message_as_doc(
+    payload: SaveMessageIn,
+    db: _AsyncSession = Depends(get_session),
+    user: User = Depends(get_current_user),
+) -> dict:
+    """消息卡「保存为文档」(M48.5 一期):消息正文落盘 md + artifacts 登记 kind=doc。"""
+    from datetime import UTC, datetime
+
+    from agentplatform.core.artifacts.model import Artifact
+    from agentplatform.core.message.model import Message
+    from agentplatform.core.message.service import blocks_to_text
+    from agentplatform.core.session.model import Session
+
+    sess = await db.get(Session, payload.session_id)
+    if sess is None or (sess.user_id and str(sess.user_id) != str(user.id)):
+        raise HTTPException(status_code=404, detail={"message": "会话不存在"})
+    msg = await db.get(Message, payload.message_id)
+    if msg is None or msg.session_id != payload.session_id or msg.role.value != "assistant":
+        raise HTTPException(status_code=404, detail={"message": "消息不存在"})
+
+    text = blocks_to_text(msg.blocks or []).strip()
+    if not text:
+        raise HTTPException(status_code=400, detail={"message": "该消息没有可保存的文本内容"})
+
+    used = await _used_bytes(db, str(user.id))
+    content = text.encode("utf-8")
+    if used + len(content) > _quota_bytes():
+        raise HTTPException(
+            status_code=400,
+            detail={"code": "quota_exceeded", "message": f"个人空间已满({used // 1048576}MB/{_quota_bytes() // 1048576}MB),请清理后重试"},
+        )
+
+    uploads = Path.home() / ".agentplatform" / "uploads"
+    uploads.mkdir(parents=True, exist_ok=True)
+    name = f"doc-{datetime.now(UTC).strftime('%Y%m%d-%H%M%S')}-{payload.message_id.hex[:6]}.md"
+    target = uploads / name
+    target.write_bytes(content)
+    db.add(
+        Artifact(
+            user_id=user.id,
+            session_id=payload.session_id,
+            kind="doc",
+            title=f"{sess.title or '会话'} · 文档",
+            path=str(target),
+        )
+    )
+    await db.commit()
+    return {"ok": True, "filename": name, "path": str(target)}
+
+
+@router.get("/space")
+async def my_space(
+    db: _AsyncSession = Depends(get_session),
+    user: User = Depends(get_current_user),
+) -> dict:
+    """个人空间用量与两组清单(M48.5:容量仪表盘 + 我上传的/助手生成的)。"""
+    from sqlalchemy import select as _sel
+
+    from agentplatform.core.artifacts.model import Artifact
+
+    used = await _used_bytes(db, str(user.id))
+    docs = (
+        await db.scalars(
+            _sel(Artifact)
+            .where(Artifact.user_id == user.id)
+            .order_by(Artifact.created_at.desc())
+            .limit(100)
+        )
+    ).all()
+    return {
+        "used_bytes": used,
+        "quota_bytes": _quota_bytes(),
+        "generated": [
+            {
+                "id": str(a.id),
+                "kind": a.kind,
+                "title": a.title,
+                "path": a.path,
+                "created_at": a.created_at.isoformat() if a.created_at else None,
+                "url": sign_file_path(a.path) if a.path else None,
+            }
+            for a in docs
+        ],
     }
