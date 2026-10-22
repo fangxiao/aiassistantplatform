@@ -99,6 +99,14 @@ async def db_engine():
         await conn.run_sync(Base.metadata.drop_all)
         # 打磨①:混合检索依赖 pg_trgm(contrib 自带;生产由迁移 d6f3a8b21c95 建)
         await conn.execute(text("CREATE EXTENSION IF NOT EXISTS pg_trgm"))
+    # ORM SAEnum 的 PG 枚举:create_all 不自动建;独立事务建(CREATE TYPE
+    # 非幂等,用 DO 块幂等化)
+    async with engine.begin() as conn2:
+        await conn2.execute(text(
+            "DO $$ BEGIN CREATE TYPE llm_endpoint_type AS ENUM('chat', 'embedding');"
+            " EXCEPTION WHEN duplicate_object THEN NULL; END $$;"
+        ))
+    async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
     yield engine
     async with engine.begin() as conn:

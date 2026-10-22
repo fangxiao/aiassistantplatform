@@ -161,7 +161,10 @@ async def agent_stream_for_session(
 
         from agentplatform.core.auth.model import User as _U
 
-        _urow = await session.scalar(_sel(_U).where(_U.id == sess.user_id))
+        try:
+            _urow = await session.scalar(_sel(_U).where(_U.id == uuid.UUID(str(sess.user_id))))
+        except (ValueError, TypeError):
+            _urow = None
         _user_pref_mounts = ((_urow.preferences or {}) if _urow else {}).get("kb_mounts") or []
     allowed_kb_ids = await resolve_allowed_kb_ids(
         session,
@@ -220,7 +223,10 @@ async def agent_stream_for_session(
 
         from agentplatform.core.auth.model import User as _U2
 
-        _u2 = await session.scalar(_sel2(_U2).where(_U2.id == sess.user_id))
+        try:
+            _u2 = await session.scalar(_sel2(_U2).where(_U2.id == uuid.UUID(str(sess.user_id))))
+        except (ValueError, TypeError):
+            _u2 = None  # 非法 user_id(如测试占位)不阻断
         for _tid, _on in ((_u2.preferences or {}) if _u2 else {}).get("tool_toggles", {}).items():
             if _on is False:
                 _tool_excludes.add(_tid)
