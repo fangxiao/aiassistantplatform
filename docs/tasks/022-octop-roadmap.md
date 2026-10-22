@@ -51,7 +51,9 @@
       stdio 会话与权限弹窗透传留 v2
 - [x] 14. 插件 webhook 通道(设计 038-14):POST /channel/webhook/{plugin}/{token}
       (白牌 token 鉴权可轮换,稳定 user_key 会话,同步回复;长连接通道并入 16)
-- [ ] 15. Connector 三模式骨架 + catalog.json
+- [x] 15. Connector remote 模式 v1(设计 038-15):catalog.json 单一事实源
+      + tool:mcp_call(第 22 项内置,流式 HTTP MCP 客户端);context7 实测连通
+      (list/call 真 E2E);gateway 适配器桥与 OAuth 留 v2
 - [ ] 16. IM 渠道扩面(按 gateway 模式评估钉钉/TG 至少一条打通);
       飞书个人机器人绑定(用户级 bot 凭证+按归属路由,用户裁决 20261022 进 M49)
 - [ ] 17. 邮件触发定时任务
