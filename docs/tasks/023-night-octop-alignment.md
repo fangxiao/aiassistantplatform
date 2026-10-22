@@ -16,7 +16,7 @@
 - [x] 5. 备份子系统(pg_dump -Fc + uploads→tar.gz + 版本化 manifest + 保留 N 份 + admin API;容器内 E2E 进行中):GET /api/admin/backup(触发 pg_dump→tar+manifest),
       保留策略 N 份,恢复说明文档化(恢复操作留人工 SOP)
 - [x] 6. PWA(manifest+icon+SW 离线壳;API/SSE 直通不缓存;仅生产注册):web manifest.json + 图标 + 简单 service worker(离线壳页)
-- [ ] 7. 记忆分层召回:memory 表增 layer(long/fact/episode)+ 全文检索,
+- [x] 7. 记忆分层召回(fact 全量+episode 2-gram 相关检索,迁移 b9d4f7a2c6e8);原计划:
       注入按层级配额(long 全量,episode 按相关)
 - [x] 8. 飞书个人机器人骨架(owner_user_id 列+用户 CRUD(≤2)+事件路由派生,迁移 c3e8a1f5d7b2;真实回调待凭证):users.feishu_bots CRUD(Fernet 加密)+ 回调按
       bot 归属路由到用户会话(单测 mock 回调载荷,真凭证到位即激活)
