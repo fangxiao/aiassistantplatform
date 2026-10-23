@@ -751,7 +751,21 @@ def cmd_deploy(args: argparse.Namespace) -> int:
         print('  然后 export AGENTPLATFORM_TOKEN="<JWT>",或写入 ~/.agentplatform/config.json: {"token": "<JWT>"}')
         return 1
     if resp.status_code == 403:
-        print("部署失败: 当前账号无开发者权限,请联系平台管理员分配 developer 角色。")
+        # hub 20261023-1610:403 不一定是权限问题——读响应体区分 deploy_disabled
+        # (平台治理决策,开发者无法自行解决)与真实鉴权不足
+        body = {}
+        try:
+            body = resp.json()
+        except Exception:  # noqa: BLE001 非 JSON 响应按鉴权不足处理
+            pass
+        err = (body.get("error") or body.get("detail") or {})
+        if isinstance(err, str):
+            err = {"message": err}
+        if err.get("code") == "deploy_disabled":
+            print(f"部署失败: {err.get('message', '远程部署暂未开放')}")
+            print("  (平台治理决策,开发者申请制开放前仅平台官方助手可发布)")
+        else:
+            print("部署失败: 当前账号无开发者权限,请联系平台管理员分配 developer 角色。")
         return 1
     if resp.status_code != 201:
         print(f"部署失败: {resp.status_code} {resp.text}")
