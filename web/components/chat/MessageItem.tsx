@@ -2,7 +2,7 @@
 
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import type { ChatMessage, ContentBlock, ToolCallInfo } from "../../lib/types";
 import { BlockRenderer } from "../renderers/BlockRenderer";
 
@@ -291,6 +291,10 @@ export default function MessageItem({
                 ↻ 重新生成
               </button>
             )}
+            {/* hub 20261023-1738 ②:等待计时胶囊(首字盲区/推理静默期的进度感知) */}
+            {isStreaming && isLast && (
+              <ThinkingTimer />
+            )}
             {/* 流式文本打字光标 */}
             {isStreaming && isLast && hasText && (
               <span className="inline-block h-4 w-1.5 translate-y-0.5 bg-indigo-600 animate-pulse ml-0.5" />
@@ -495,5 +499,22 @@ function ToolGroupRow({
         </div>
       )}
     </div>
+  );
+}
+
+
+function ThinkingTimer() {
+  /** 等待计时胶囊(hub 20261023-1738):已思考 Ns 动态感知,消除静默焦虑 */
+  const [sec, setSec] = useState(0);
+  useEffect(() => {
+    const t = setInterval(() => setSec((s) => s + 0.5), 500);
+    return () => clearInterval(t);
+  }, []);
+  const stage = sec < 3 ? "接收意图" : sec < 8 ? "分析推理" : "组织回答";
+  return (
+    <span className="inline-flex items-center gap-1.5 rounded-full border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-[10px] font-medium text-indigo-600 ml-1">
+      <span className="h-1.5 w-1.5 rounded-full bg-indigo-500 animate-pulse" />
+      {stage} · {sec.toFixed(1)}s
+    </span>
   );
 }

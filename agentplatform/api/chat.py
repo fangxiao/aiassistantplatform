@@ -671,6 +671,9 @@ async def send_message(
     await lock.acquire()
 
     async def event_stream():
+        # hub 20261023-1738 ①:即时握手帧——首字盲区(TTFT 5~15s)内秒级确认
+        # 「已接单」,消除用户误判死机;前端忽略未知事件也无副作用
+        yield sse("status", {"stage": "received", "text": "已连接,正在思考…"})
         agent_events = agent_stream_for_session(
             session, sid, payload.content, images=payload.images, docs=payload.docs
         )

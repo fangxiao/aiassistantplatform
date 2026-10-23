@@ -441,6 +441,10 @@ function ChatHome() {
             const newId = d.message_id ?? target;
             setMessages((ms) => ms.map((m) => (m.id === target ? { ...m, id: newId } : m)));
             target = newId;
+          } else if (ev.event === "status") {
+            // hub 20261023-1738 ①:即时握手帧——秒级确认已接单
+            const d = ev.data as { text?: string };
+            patch((m) => ({ ...m, transition: (m.transition ?? "") + (d.text ?? "") }));
           } else if (ev.event === "delta") {
             const d = ev.data as { text?: string };
             patch((m) => ({ ...m, text: m.text + (d.text ?? "") }));
