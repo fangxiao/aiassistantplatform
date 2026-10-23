@@ -585,9 +585,17 @@ async def _checkpointed_agent_sse(
             await session.commit()
         except Exception:  # noqa: BLE001
             await session.rollback()
-        await _record_round_trace(
-            session, sid, draft.id if draft is not None else None, usage_total, kind, str(exc)[:500]
-        )
+        # hub 20261023-1648:rollback 后连接可能仍脏(PendingRollback 偶发)——
+        # trace 写入再裹一层,失败仅日志,绝不向上传播制造悬挂
+        try:
+            await _record_round_trace(
+                session, sid, draft.id if draft is not None else None, usage_total, kind, str(exc)[:500]
+            )
+        except Exception:  # noqa: BLE001
+            try:
+                await session.rollback()
+            except Exception:  # noqa: BLE001 连 rollback 都失败:放弃本 trace
+                pass
         yield sse(
             "error",
             {
