@@ -362,18 +362,36 @@ async def _with_sse_heartbeat_agen(stream, interval_s: float = 15.0):
     下发 SSE 注释帧 ``: ping``,防浏览器/代理读超时静默掐断连接。
 
     注释帧不产生 event,前端解析器自动忽略,仅维持 TCP 字节流。
+
+    实现用持久 Task + ``asyncio.wait`` 超时分支:``wait_for`` 超时会把
+    ``__anext__()`` 协程 cancel 掉,误杀底层推理生成流(hub 20261023-1746,
+    TTFT > 15s 的请求全部被心跳夭折),故不可回退到 wait_for。
     """
     import asyncio as _a
 
     ait = stream.__aiter__()
-    while True:
-        try:
-            chunk = await _a.wait_for(ait.__anext__(), timeout=interval_s)
+    pending: _a.Task | None = None
+
+    async def _next() -> object:
+        return await ait.__anext__()
+
+    try:
+        pending = _a.ensure_future(_next())
+        while True:
+            done, _ = await _a.wait({pending}, timeout=interval_s)
+            if not done:
+                yield ": ping\n\n"
+                continue
+            try:
+                chunk = pending.result()
+            except StopAsyncIteration:
+                return
             yield chunk
-        except StopAsyncIteration:
-            return
-        except _a.TimeoutError:
-            yield ": ping\n\n"
+            pending = _a.ensure_future(_next())
+    finally:
+        # 包装器自身被取消/关闭(客户端断连)时,连带取消底层读取任务
+        if pending is not None and not pending.done():
+            pending.cancel()
 
 
 async def _checkpointed_agent_sse(

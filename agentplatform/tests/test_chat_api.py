@@ -280,6 +280,30 @@ class TestSseHeartbeat:
         assert any(c.startswith(": ping") for c in out)
         assert len([c for c in out if "delta" in c]) == 1  # 真实事件不被吞
 
+    async def test_timeout_does_not_cancel_underlying_stream(self) -> None:
+        """hub 20261023-1746:首字 TTFT 超过心跳间隔时,底层生成流不得被误杀。"""
+        import asyncio
+
+        from agentplatform.api.chat import _with_sse_heartbeat_agen
+
+        cancelled: list[bool] = []
+
+        async def slow_first_chunk():
+            try:
+                await asyncio.sleep(0.3)  # 远超 0.1s 心跳间隔(TTFT 慢场景)
+                yield "event: delta\ndata: {}\n\n"
+                yield "event: done\ndata: {}\n\n"
+            except asyncio.CancelledError:
+                cancelled.append(True)
+                raise
+
+        out = []
+        async for chunk in _with_sse_heartbeat_agen(slow_first_chunk(), interval_s=0.1):
+            out.append(chunk)
+        assert any(c.startswith(": ping") for c in out)  # 心跳照常发出
+        assert "event: delta\ndata: {}\n\n" in out  # 慢首字最终送达,未被误杀
+        assert not cancelled  # 底层生成流未被 CancelledError 杀死
+
 
 class TestSessionQueueLock:
     """M51-1/Octop steer:同会话并发消息排队(锁串行化),不并发写。"""
