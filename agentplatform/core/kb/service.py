@@ -13,6 +13,7 @@ from sqlalchemy import and_, delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from agentplatform.config import settings
+from agentplatform.core.auth.dependencies import is_developer
 from agentplatform.core.auth.model import User, UserRole
 from agentplatform.core.kb.model import (
     KbChunk,
@@ -131,7 +132,7 @@ async def can_write(db: AsyncSession, kb: KnowledgeBase, user: User) -> bool:
             return True
         # 产品成熟度⑤:viewer 只读,member/editor 可写
         return (await member_role(db, kb.id, str(user.id))) in ("member", "editor")
-    return user.role == UserRole.developer
+    return is_developer(user)
 
 
 def can_manage(kb: KnowledgeBase, user: User) -> bool:
@@ -140,7 +141,7 @@ def can_manage(kb: KnowledgeBase, user: User) -> bool:
     plugin 库的管理判定需查插件作者,走 async can_manage_kb(设计 026)。
     """
     if kb.visibility == KbVisibility.public:
-        return user.role == UserRole.developer
+        return is_developer(user)
     return is_owner(kb, str(user.id))
 
 
@@ -188,8 +189,8 @@ async def create_kb(
         visibility = KbVisibility.private
         owner_id = plugin_name
     else:
-        if visibility == KbVisibility.public and owner.role != UserRole.developer:
-            raise KbError("仅 developer 角色可创建公共知识库")
+        if visibility == KbVisibility.public and not is_developer(owner):
+            raise KbError("仅 developer 及以上角色可创建公共知识库")
         if context_pack:
             visibility = KbVisibility.shared
         owner_id = str(owner.id)
