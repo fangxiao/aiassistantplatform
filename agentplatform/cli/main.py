@@ -764,6 +764,10 @@ def cmd_deploy(args: argparse.Namespace) -> int:
         if err.get("code") == "deploy_disabled":
             print(f"部署失败: {err.get('message', '远程部署暂未开放')}")
             print("  (平台治理决策,开发者申请制开放前仅平台官方助手可发布)")
+        elif err.get("code") == "forbidden":
+            # hub 20261026-1740:账号禁用/停用也走 403,须与缺角色区分,勿笼统报权限不足
+            print(f"部署失败: {err.get('message', '账号无权限')}")
+            print("  (若提示账号被禁用,请换用有效账号重新登录换取新令牌)")
         else:
             print("部署失败: 当前账号无开发者权限,请联系平台管理员分配 developer 角色。")
         return 1
