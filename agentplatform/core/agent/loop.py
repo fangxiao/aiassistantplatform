@@ -52,6 +52,8 @@ from agentplatform.core.agent.file_doc import run as file_doc_run
 from agentplatform.core.agent.team import TEAM_DISPATCH_TOOL_ID
 from agentplatform.core.agent.web_search import WEB_SEARCH_TOOL_ID
 from agentplatform.core.agent.web_search import run as web_search_run
+from agentplatform.core.agent.decide_tool import DECIDE_TOOL_ID
+from agentplatform.core.agent.decide_tool import run as decide_run
 from agentplatform.core.kb.search_tool import KB_SEARCH_TOOL_ID, run_kb_search
 from agentplatform.core.llm.client import ToolCall
 from agentplatform.core.memory.tool import MEMORY_TOOL_ID
@@ -550,6 +552,9 @@ async def stream_agent(
             if resource.id == WEB_SEARCH_TOOL_ID:
                 # 联网搜索:无 DB 依赖,纯网络调用(M15 P1)
                 return await web_search_run(args)
+            if resource.id == DECIDE_TOOL_ID:
+                # 决策模型工具(设计 041,T2):限频/兜底在工具内,永不抛错
+                return await decide_run(args, user_id=owner_id or "")
             if resource.id == TEAM_DISPATCH_TOOL_ID:
                 # M48/设计 035:团队派发——成员子会话完整管线,结果 JSON 回填
                 from agentplatform.core.agent import team as _team

@@ -10,6 +10,7 @@
 from agentplatform.core.agent.doc_view import RESOURCE as _doc_view_resource
 from agentplatform.core.agent.acp_run import RESOURCE as _acp_run_resource
 from agentplatform.core.agent.mcp_call import RESOURCE as _mcp_call_resource
+from agentplatform.core.agent.decide_tool import RESOURCE as _decide_resource
 from agentplatform.core.agent.file_doc import RESOURCE as _file_doc_resource
 from agentplatform.core.agent.html_render import RESOURCE as _html_render_resource
 from agentplatform.core.agent.http_action import RESOURCE as _http_action_resource
@@ -72,4 +73,5 @@ ALL: tuple[ResourceMeta, ...] = (
     _file_doc_resource,
     _acp_run_resource,
     _mcp_call_resource,
+    _decide_resource,
 )

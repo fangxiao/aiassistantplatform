@@ -58,3 +58,18 @@ def clear_login_fail(email: str) -> None:
 def allow_resend(user_id: str) -> bool:
     """验证邮件重发(M24 P2 B3.2):1 次/分钟 且 3 次/天。"""
     return _slide(f"resend-m:{user_id}", 1, 60.0) and _slide(f"resend-d:{user_id}", 3, 86400.0)
+
+
+def allow_cli_code(user_id: str) -> bool:
+    """CLI 授权码签发(019):10 次/分钟/用户。"""
+    return _slide(f"cli-code:{user_id}", 10, 60.0)
+
+
+def allow_cli_token(ip: str) -> bool:
+    """CLI 授权码换令牌(019):10 次/分钟/IP。"""
+    return _slide(f"cli-token:{ip}", 10, 60.0)
+
+
+def allow_decide_tool(user_id: str) -> bool:
+    """tool:decide(设计 041):60 次/分钟/用户,防 skill 循环失控。"""
+    return _slide(f"decide:{user_id}", 60, 60.0)
