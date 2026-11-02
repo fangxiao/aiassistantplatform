@@ -14,7 +14,9 @@ OUTPUT_BLOCK_TOOL = {
     "type": "function",
     "function": {
         "name": "output_block",
-        "description": "输出富交互组件 ContentBlock(如 card, table, input.form, input.confirm, mermaid 等)",
+        "description": "输出富交互组件 ContentBlock(如 card, table, input.form, input.confirm, mermaid 等)。"
+        "注意:每种组件的 data 字段结构以平台官方契约为准;若结构不符,工具会返回该组件的官方模板,"
+        "请严格按模板字段名(仅替换值)重发一次。",
         "parameters": {
             "type": "object",
             "properties": {

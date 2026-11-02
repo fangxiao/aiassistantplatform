@@ -913,6 +913,16 @@ async def stream_agent(
                         block_data["data"] = _parse_args(block_data["data"])
                     except Exception:  # noqa: BLE001  非 JSON 字符串保持原样
                         pass
+                # hub 20261102-1612:契约校验——已知控件类型但官方字段全缺席
+                # (模型自创结构)时不渲染,回填官方模板引导下一轮照抄重发
+                from agentplatform.core.agent.block_contracts import contract_violation
+
+                violation = contract_violation(block_data)
+                if violation is not None:
+                    trace = ToolTrace(id="output_block", args=block_data, result=violation)
+                    yield AgentEvent(type="tool_call", tool_trace=trace)
+                    result = violation
+                    continue
                 trace = ToolTrace(
                     id="output_block",
                     args=block_data,
