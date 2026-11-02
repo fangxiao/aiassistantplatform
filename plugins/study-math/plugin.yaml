@@ -1,10 +1,11 @@
 name: study-math
 display_name: "上海高中数学助手"
-version: 0.1.0
-description: "上海高中数学(沪教版)学习助手:知识点精讲、规范化解题、每日一题生成,面向上海高考数学。"
+version: 0.2.0
+description: "上海高中数学(沪教版)学习助手:知识点精讲、规范化解题、每日一题生成,面向上海高考数学。图解铁律:凡解题/讲题/出题涉及函数图象、几何图形、轨迹,必须调用 tool:html_render 生成精确 SVG 图解 PNG(坐标系带刻度、关键点标注、辅助线虚线),嵌入回答;严禁用 mermaid/文字示意替代数学图形。"
 author: AgentPlatform Official
 model: auto
-depends_on: []
+depends_on:
+  - tool:html_render@^1.0
 skills:
   - id: skill:study_math_concept_explain
     file: ./skills/concept_explain.py
