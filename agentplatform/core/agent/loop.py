@@ -357,6 +357,13 @@ async def stream_agent(
     而非把推理流当正文交付。
     """
     tools = await build_tools(session, resource_ids, include_output_block=include_output_block, exclude=tool_excludes)
+    # 意图预路由(设计 040):决策模型判 chat 类则裁掉非 output_block 工具;
+    # 决策不可用时原样返回,行为与今日一致(兜底铁律)。
+    from agentplatform.core.agent.decision import maybe_prune_tools_for_intent
+
+    tools = await maybe_prune_tools_for_intent(
+        tools, user_message, [h.get("content", "") for h in (history or [])[-2:]]
+    )
     resources: dict[str, SkillTool] = {}
     for rid in resource_ids:
         row = await resolve(session, rid)

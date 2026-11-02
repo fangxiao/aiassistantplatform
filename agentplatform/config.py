@@ -65,6 +65,15 @@ class Settings(BaseSettings):
     # 20261022 用户裁决:远程部署插件初期关闭——开发者须经资质审核后开放;
     # 官方插件仍由服务端 plugins/ 目录随启动播种(全量标记官方出品)
     plugin_remote_deploy_enabled: bool = False
+    # 意图预路由试点(设计 040):决策模型先行分类,chat 类裁掉工具。
+    # 兜底铁律:开关开但决策不可用时行为与关闭完全一致(现有 LLM loop)。
+    decision_enabled: bool = False
+    decision_endpoint: str = ""  # AI 网关 /v1/systemone
+    decision_api_key: str = ""
+    # 网关实测:模型侧 P99 225ms;大陆公网端到端 P50≈1.2s(跨境抖动),
+    # 近 CF 节点(生产 EC2)可达 300ms——默认 800ms 平衡,生产可调低
+    decision_timeout_ms: int = 800
+    decision_confidence_min: float = 0.6
     # ACP 出站委派(M49/设计 038-13):护栏——超时/单会话次数/输出截断
     acp_run_timeout_s: int = 300
     acp_run_max_per_session: int = 3
