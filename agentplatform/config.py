@@ -73,7 +73,9 @@ class Settings(BaseSettings):
     # 网关实测:模型侧 P99 225ms;大陆公网端到端 P50≈1.2s(跨境抖动),
     # 近 CF 节点(生产 EC2)可达 300ms——默认 800ms 平衡,生产可调低
     decision_timeout_ms: int = 800
-    decision_confidence_min: float = 0.6
+    # 预路由裁剪的置信门槛:20261102 study-math 实证,数学解题类消息曾被误判
+    # chat 而裁掉画图工具——收紧判据描述并提高门槛(0.8),宁可不裁不误裁
+    decision_confidence_min: float = 0.8
     # ACP 出站委派(M49/设计 038-13):护栏——超时/单会话次数/输出截断
     acp_run_timeout_s: int = 300
     acp_run_max_per_session: int = 3
