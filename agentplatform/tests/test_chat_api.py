@@ -104,8 +104,9 @@ class TestSendMessageSSE:
         assert resp.status_code == 200
         frames = parse_sse(resp.text)
         events = [e for e, _ in frames]
-        assert events == ["delta", "delta", "done"]
-        assert frames[0][1]["text"] == "你好"
+        # ba0c288 首字盲区反馈:流首多一帧 status(已连接,正在思考…)
+        assert events == ["status", "delta", "delta", "done"]
+        assert frames[1][1]["text"] == "你好"
         assert frames[-1][1]["message_id"]
 
         # 历史落库:user + assistant

@@ -18,7 +18,7 @@ class TestCapabilitiesCatalog:
         manifest = get_capabilities_manifest()
         assert manifest["platform"] == "AgentPlatform"
         assert len(manifest["builtin_skills"]) == 3
-        assert len(manifest["builtin_tools"]) == 19  # M44+doc_view M48+team_dispatch/file_doc M49+acp_run/mcp_call
+        assert len(manifest["builtin_tools"]) == 20  # 041+decide  # M44+doc_view M48+team_dispatch/file_doc M49+acp_run/mcp_call
         assert len(manifest["content_blocks"]) >= 23
         assert len(CONTENT_BLOCKS_CATALOG) >= 23
 

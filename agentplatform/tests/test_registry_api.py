@@ -43,6 +43,7 @@ class TestListEndpoints:
             "tool:file_doc",        # M48.5
             "tool:acp_run",         # M49
             "tool:mcp_call",        # M49
+            "tool:decide",          # 041 决策模型
             "tool:html_cleaner",
             "tool:kb_search",
             "tool:browser_action",
