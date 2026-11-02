@@ -26,8 +26,15 @@ async def deploy_official_plugins(session: AsyncSession) -> int:
     from agentplatform.core.plugin.loader import deploy_plugin
     from agentplatform.core.plugin.manifest import PluginManifest
 
-    plugins_dir = Path(__file__).parent.parent.parent / "plugins"
-    if not plugins_dir.is_dir():
+    # 目录探测:官方插件随仓库根 plugins/ 分发;历史缺陷是按包内路径
+    # (agentplatform/plugins)解析——该路径不存在,is_dir() 不成立即静默
+    # 返回 0,导致重种自 2026-10-12 起空转(study-math 0.1.0 未升级实证)。
+    # 依次探测:仓库根(源码运行)→ cwd(docker workdir 布局)。
+    here = Path(__file__).resolve()
+    candidates = [here.parents[3] / "plugins", Path.cwd() / "plugins"]
+    plugins_dir = next((c for c in candidates if c.is_dir()), None)
+    if plugins_dir is None:
+        logger.warning("官方插件目录未找到(候选:%s)", [str(c) for c in candidates])
         return 0
 
     deployed = 0
@@ -36,7 +43,17 @@ async def deploy_official_plugins(session: AsyncSession) -> int:
         if not yaml_path.is_file():
             continue
         try:
-            manifest = PluginManifest(**_load_yaml(yaml_path))
+            raw = _load_yaml(yaml_path)
+            # 注入源码:官方目录部署与 CLI deploy 同语义——把 skill/tool 文件
+            # 内容写进 manifest.code(loader 落 storage;缺失则运行时 impl 缺失
+            # 无法自愈,20261102 study-math 0.2.0 部署实证)
+            for section in ("skills", "tools"):
+                for entry in raw.get(section) or []:
+                    if isinstance(entry, dict) and entry.get("file") and not entry.get("code"):
+                        impl = plugin_dir / entry["file"]
+                        if impl.is_file():
+                            entry["code"] = impl.read_text(encoding="utf-8")
+            manifest = PluginManifest(**raw)
             # 20261022 用户裁决:目录内全部视为官方出品(不再按 author 关键字过滤)
             if not getattr(manifest, "author", None):
                 manifest.author = "AgentPlatform Official"
