@@ -735,7 +735,15 @@ def cmd_deploy(args: argparse.Namespace) -> int:
     if token:
         headers["Authorization"] = f"Bearer {token}"
     else:
-        print("⚠️  未配置平台令牌(export AGENTPLATFORM_TOKEN 或 ~/.agentplatform/config.json),将无法部署。")
+        # 019/设计 039:无令牌时跳浏览器授权(登录+developer 校验+确认 → 换 30 天 JWT)
+        from agentplatform.cli.auth import ensure_authorized
+
+        token = ensure_authorized(target, web_url=getattr(args, "web_url", None), candidate=None)
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        else:
+            print("✗ 未完成授权,已中止部署。")
+            return 1
     try:
         resp = httpx.post(
             f"{target}/api/plugins/deploy",
@@ -747,8 +755,8 @@ def cmd_deploy(args: argparse.Namespace) -> int:
         print(f"部署失败(网络): {exc}")
         return 1
     if resp.status_code == 401:
-        print("部署失败: 未认证。请先配置平台令牌——POST /api/auth/login 换取 JWT(30 天有效),")
-        print('  然后 export AGENTPLATFORM_TOKEN="<JWT>",或写入 ~/.agentplatform/config.json: {"token": "<JWT>"}')
+        print("部署失败: 令牌无效或已过期。重新执行本命令将自动发起浏览器授权(019),")
+        print("  或手动换新:POST /api/auth/login 换 JWT 后写入 ~/.agentplatform/config.json")
         return 1
     if resp.status_code == 403:
         # hub 20261023-1610:403 不一定是权限问题——读响应体区分 deploy_disabled
@@ -1020,6 +1028,11 @@ def build_parser() -> argparse.ArgumentParser:
     sp = sub.add_parser("deploy", help="一键将插件部署到平台服务器")
     sp.add_argument("path", default=".", nargs="?")
     sp.add_argument("--target", default=None, help="平台服务器地址 (默认: AGENTPLATFORM_TARGET 或 http://localhost:8000)")
+    sp.add_argument(
+        "--web-url",
+        default=None,
+        help="授权页 Web 地址 (默认: AGENTPLATFORM_WEB_URL 或由 --target 推导)",
+    )
     sp.set_defaults(func=cmd_deploy)
 
     sp = sub.add_parser("logs", help="查看插件运行时日志")

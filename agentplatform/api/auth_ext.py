@@ -18,7 +18,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from agentplatform.api.auth_session import issue_session
 from agentplatform.config import settings
-from agentplatform.core.auth.dependencies import get_current_user, require_admin
+from agentplatform.core.auth.dependencies import (
+    get_current_user,
+    require_admin,
+    require_developer,
+)
 from agentplatform.core.auth.model import User, UserRole
 from agentplatform.core.auth.oauth_model import (
     InviteCode,
@@ -462,3 +466,94 @@ __all__ = [
     "router",
     "verify_pat",
 ]
+
+
+# ---------------------------------------------------------------- CLI 浏览器授权(设计 039 / 需求 019)
+
+
+class CliCodeIn(BaseModel):
+    """CLI 授权确认:state 由 CLI 生成并全程携带,换码时二次校验。"""
+
+    state: str = ""
+    cli_label: str | None = None
+
+
+@router.post("/cli/codes")
+async def cli_create_code(
+    payload: CliCodeIn,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+    user: User = Depends(require_developer),
+) -> dict:
+    """授权页确认 → 签发一次性授权码(10min,sha256 落库,审计留痕)。
+
+    require_developer 层级含 admin(ADR 0008);账号禁用由依赖层 403。
+    """
+    from agentplatform.core.auth.cli_auth_model import CODE_PREFIX, CliAuthCode
+    from agentplatform.core.auth.ratelimit import allow_cli_code
+
+    if not allow_cli_code(str(user.id)):
+        raise HTTPException(
+            status_code=429,
+            detail={"code": "rate_limited", "message": "授权请求过于频繁,请稍后再试"},
+        )
+    code = CODE_PREFIX + secrets.token_urlsafe(36)
+    session.add(
+        CliAuthCode(
+            code_hash=_hash_token(code),
+            state=payload.state,
+            user_id=user.id,
+            cli_label=(payload.cli_label or "")[:120] or None,
+            expires_at=CliAuthCode.new_expiry(),
+            created_ip=_client_ip(request),
+        )
+    )
+    await session.commit()
+    return {"code": code}
+
+
+class CliTokenIn(BaseModel):
+    code: str
+    state: str = ""
+
+
+@router.post("/cli/token")
+async def cli_exchange_code(
+    payload: CliTokenIn,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """授权码换 30 天 JWT(与 /auth/login 同构)。码单次使用,state 必须匹配。"""
+    from agentplatform.core.auth.cli_auth_model import CliAuthCode
+    from agentplatform.core.auth.ratelimit import allow_cli_token
+    from agentplatform.core.auth.tokens import create_access_token
+
+    if not allow_cli_token(_client_ip(request)):
+        raise HTTPException(
+            status_code=429,
+            detail={"code": "rate_limited", "message": "尝试过于频繁,请 1 分钟后再试"},
+        )
+    row = await session.scalar(
+        select(CliAuthCode).where(CliAuthCode.code_hash == _hash_token(payload.code.strip()))
+    )
+    now = datetime.now(UTC)
+    if row is None or row.used_at is not None or row.expires_at < now:
+        raise HTTPException(
+            status_code=400,
+            detail={"code": "invalid_code", "message": "授权码无效或已过期,请重新授权"},
+        )
+    if row.state != payload.state:
+        raise HTTPException(
+            status_code=400,
+            detail={"code": "state_mismatch", "message": "授权状态不匹配,请重新发起 CLI 授权"},
+        )
+    user = await session.get(User, row.user_id)
+    if user is None or user.disabled_at is not None:
+        raise HTTPException(status_code=403, detail={"code": "forbidden", "message": "账号已被禁用"})
+    row.used_at = now  # 单次使用:即便后续签发失败也不复用
+    await session.commit()
+    return {
+        "token": create_access_token(str(user.id), user.role.value),
+        "token_type": "bearer",
+        "expires_in": 30 * 24 * 3600,
+    }

@@ -58,10 +58,16 @@ export default function AuthPage() {
     } else if (token) {
       setToken(token);
       me()
-        .then(() => router.push("/"))
+        .then(() => router.push(nextPath()))
         .catch(() => setError("登录态获取失败,请重试"));
     }
   }, [router]);
+
+  // CLI 授权等场景的登录后回跳(019):/auth?next=<站内路径>
+  const nextPath = (): string => {
+    const next = new URLSearchParams(window.location.search).get("next");
+    return next && next.startsWith("/") ? next : "/";
+  };
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -74,7 +80,7 @@ export default function AuthPage() {
         await register(email, password, role, inviteCode);
         await login(email, password);
       }
-      router.push("/");
+      router.push(nextPath());
     } catch (err) {
       if (err instanceof ApiError && err.code === "email_unverified") {
         setPendingVerify(email);
@@ -92,7 +98,7 @@ export default function AuthPage() {
     setBusy(true);
     try {
       await login(email, password);
-      router.push("/");
+      router.push(nextPath());
     } catch (err) {
       if (err instanceof ApiError && err.code === "email_unverified") {
         setNotice("验证邮件已重新发送,请再查收一下(含垃圾箱)");

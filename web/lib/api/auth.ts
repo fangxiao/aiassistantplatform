@@ -116,6 +116,10 @@ export async function resendVerification(): Promise<{ ok: boolean; message?: str
   return apiPost<{ ok: boolean; message?: string }>("/auth/resend-verification", {});
 }
 
+export async function cliCreateCode(state: string, cliLabel?: string): Promise<{ code: string }> {
+  return apiPost<{ code: string }>("/auth/cli/codes", { state, cli_label: cliLabel ?? null });
+}
+
 export async function logout(): Promise<void> {
   // M24 P2:吊销服务端 refresh 令牌族 + 清 cookie(尽力而为,本地态必清)
   try {
