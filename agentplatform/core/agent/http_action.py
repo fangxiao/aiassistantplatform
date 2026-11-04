@@ -115,10 +115,14 @@ async def run(args: dict, *, user_id: str = "", session_id=None) -> str:
         confirm_id = _uuid.uuid4().hex[:12]
         body_brief = (str(args.get("body") or "")[:120]) or "(无请求体)"
         digest = f"{method} {url}\n请求体: {body_brief}"
+        # H2-2:完整记录执行上下文——确认后执行须还原用户隔离与插件级白名单
         _PENDING[confirm_id] = {
             "args": {**args, "method": method, "url": url},
             "digest": digest,
             "created_at": time.time(),
+            "user_id": user_id,
+            "session_id": session_id,
+            "extra_allow": list(_ctx_extra_allow.get()),
         }
         await _audit(method, url, "pending", detail="写操作挂起等确认")
         return json.dumps(
@@ -193,13 +197,22 @@ async def confirm_and_run(confirm_id: str, approved: bool) -> str:
     if not approved:
         await _audit(str(item["args"].get("method") or ""), str(item["args"].get("url") or ""), "cancelled")
         return json.dumps({"ok": False, "cancelled": True, "message": "用户已取消该写操作"}, ensure_ascii=False)
-    # 批准:走完整安全链(白名单+SSRF)后执行
+    # 批准:还原挂起时的插件级白名单 ContextVar(H2-2——跨请求确认后
+    # 上下文已丢失;user/session 经 run 参数透传,避免入口 set 覆盖),
+    # 再走完整安全链(白名单+SSRF)执行
+    extra = item.get("extra_allow") or []
+    if extra:
+        _ctx_extra_allow.set(tuple(extra))
     args = item["args"]
     await _audit(str(args.get("method") or ""), str(args.get("url") or ""), "confirmed")
     ok, reason = _allowlisted(str(args.get("url") or ""))
     if not ok:
         return json.dumps({"ok": False, "error": reason}, ensure_ascii=False)
-    return await run(args | {"__skip_gate__": True})
+    return await run(
+        args | {"__skip_gate__": True},
+        user_id=str(item.get("user_id") or ""),
+        session_id=item.get("session_id"),
+    )
 
 
 def pending_digest(confirm_id: str) -> str | None:

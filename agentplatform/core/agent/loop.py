@@ -118,6 +118,42 @@ def is_endpoint_resource(resource: SkillTool | None) -> bool:
     return resource is not None and (resource.impl_path or "").startswith(ENDPOINT_PREFIX)
 
 
+# H2-1(设计 042):同轮可并行的内置只读工具白名单
+BUILTIN_CONCURRENT_SAFE_TOOLS = frozenset({
+    KB_SEARCH_TOOL_ID,
+    WEB_SEARCH_TOOL_ID,
+    DECIDE_TOOL_ID,
+    DOC_VIEW_TOOL_ID,
+})
+
+
+def is_concurrent_safe_resource(resource: SkillTool | None, norm_name: str, args: dict) -> bool:
+    """判定工具调用是否允许同轮并行执行(内置白名单 + 插件 concurrent_safe 声明制)。
+
+    排除:output_block/端侧工具/HTTP 动作/命中 block·approval 守卫闸门的调用
+    (顺序依赖或副作用);skill 不并行(子 LLM 调用走共享队列)。
+    """
+    if norm_name == "output_block" or resource is None:
+        return False
+    if resource.kind != SkillToolKind.tool or is_endpoint_resource(resource):
+        return False
+    if resource.id == HTTP_ACTION_TOOL_ID:
+        return False
+    schema_dict = getattr(resource, "schema_", None) or {}
+    is_safe = (
+        resource.id in BUILTIN_CONCURRENT_SAFE_TOOLS
+        or bool(schema_dict.get("concurrent_safe"))
+        or bool(getattr(resource, "concurrent_safe", False))
+    )
+    if not is_safe:
+        return False
+    from agentplatform.core.agent import tool_guard as _guard
+
+    if _guard.evaluate(resource.id, args).action in ("block", "approval"):
+        return False
+    return True
+
+
 @dataclass(frozen=True)
 class ToolTrace:
     """一次 tool_call 的执行记录。"""
@@ -142,6 +178,9 @@ class AgentEvent:
     # 20261014:done 事件携带——末轮是否因 max_tokens 截断(网关现已如实回传
     # finish_reason=length;此前截断伪装成正常结束,平台无从感知)
     truncated: bool = False
+    # H2-3(设计 042):tool_call 进度帧(⏳ 前缀)——仅流式下发,
+    # run_agent 聚合与 DB 检查点均过滤,不污染终态 traces
+    is_progress: bool = False
 
 
 
@@ -234,7 +273,8 @@ async def run_agent(
             target.append("".join(round_buf))
             round_buf.clear()
         elif ev.type == "tool_call" and ev.tool_trace is not None:
-            if ev.tool_trace.result != "":
+            # H2-3:进度帧不进终态 traces(仅流式可见)
+            if ev.tool_trace.result != "" and not ev.is_progress:
                 traces.append(ev.tool_trace)
         elif ev.type == "done" and ev.usage:
             usage_total += int((ev.usage or {}).get("total_tokens") or 0)
@@ -402,7 +442,11 @@ async def stream_agent(
     )
 
     import asyncio
-    skill_delta_queue: asyncio.Queue[str | None] = asyncio.Queue()
+    # H2-3(设计 042):统一工具事件队列——skill 子调用 delta 与工具进度帧共用
+    tool_event_queue: asyncio.Queue[AgentEvent | None] = asyncio.Queue()
+    # H2-1(设计 042):AsyncSession 不支持同实例并发协程——同轮并行批次中
+    # 一切 session 触碰(bump_use_count/register_tool_artifact/kb 检索)经此锁串行
+    _db_lock = asyncio.Lock()
 
     async def skill_call(prompt: str) -> str:
         """简单 skill 的一次 LLM 调用(002 §5.3)。实时将 delta 注入队列以流式渲染给用户。
@@ -424,11 +468,11 @@ async def stream_agent(
         async for e in _stream(llm_client, [{"role": "user", "content": prompt}]):
             if e.type == "delta" and e.text:
                 chunks.append(e.text)
-                await skill_delta_queue.put(e.text)
+                await tool_event_queue.put(AgentEvent(type="skill_delta", text=e.text))
             elif e.type == "error" and getattr(e, "error", None):
                 err_text = f"\n\n【skill 子调用失败】{e.error}"
                 chunks.append(err_text)
-                await skill_delta_queue.put(err_text)
+                await tool_event_queue.put(AgentEvent(type="skill_delta", text=err_text))
         return "".join(chunks)
 
     async def execute(resource: SkillTool | None, arguments: str) -> str:
@@ -469,7 +513,41 @@ async def stream_agent(
             except InterceptorAbort as _abort:
                 return f"【拦截器终止】{_abort.message}"
 
-        result = await _execute_inner(resource, arguments)
+        # H2-3(设计 042):注入进度回调——工具内 report_progress 转进度帧入队;
+        # H2-4(设计 042):统一超时护栏——防单个慢工具/死锁卡死整轮会话
+        from agentplatform.sdk.base import reset_progress_callback, set_progress_callback
+
+        _trace_id_for_progress = rid or "tool"
+        _args_for_progress: dict = {}
+        try:
+            _args_for_progress = _parse_args(arguments)
+        except Exception:  # noqa: BLE001
+            pass
+
+        def _on_progress(msg: str) -> None:
+            tool_event_queue.put_nowait(
+                AgentEvent(
+                    type="tool_call",
+                    tool_trace=ToolTrace(
+                        id=_trace_id_for_progress, args=_args_for_progress, result=f"⏳ {msg}"
+                    ),
+                    is_progress=True,
+                )
+            )
+
+        _prog_token = set_progress_callback(_on_progress)
+        _eff_timeout = settings.agent_tool_timeout_s
+        if rid == ACP_RUN_TOOL_ID:
+            _eff_timeout = max(_eff_timeout, int(getattr(settings, "acp_run_timeout_s", 0)) + 5)
+        try:
+            if _eff_timeout and _eff_timeout > 0:
+                result = await asyncio.wait_for(_execute_inner(resource, arguments), timeout=_eff_timeout)
+            else:
+                result = await _execute_inner(resource, arguments)
+        except asyncio.TimeoutError:
+            return f"执行错误: 工具 {_trace_id_for_progress} 执行超时({_eff_timeout}s)"
+        finally:
+            reset_progress_callback(_prog_token)
 
         # M38(RFC-01):工具执行后拦截器(结果脱敏/格式化)
         if rid and rkind:
@@ -482,7 +560,8 @@ async def stream_agent(
         if rid and rver:
             from agentplatform.core.registry.service import bump_use_count
 
-            await bump_use_count(session, rid, rver)
+            async with _db_lock:
+                await bump_use_count(session, rid, rver)
         # M44/设计 027:doc_view 返回 dict(图像随轮循环注入),此处仅文本路径工具适用
         if rid and rkind == SkillToolKind.tool and isinstance(result, str):
             urls = set(
@@ -494,14 +573,15 @@ async def stream_agent(
             # 登记内部自愈,失败仅日志
             from agentplatform.core.artifacts.service import register_tool_artifact
 
-            await register_tool_artifact(
-                session,
-                tool_id=rid,
-                result=result or "",
-                args=_parse_args(arguments),
-                owner_id=owner_id,
-                chat_session_id=chat_session_id,
-            )
+            async with _db_lock:  # H2-1:并行批次下 session 访问串行化
+                await register_tool_artifact(
+                    session,
+                    tool_id=rid,
+                    result=result or "",
+                    args=_parse_args(arguments),
+                    owner_id=owner_id,
+                    chat_session_id=chat_session_id,
+                )
         return result
 
     # M17 P1:写操作确认框积攒区(执行后由 block_meta 通道下发)
@@ -542,7 +622,8 @@ async def stream_agent(
                     for m in messages
                     if isinstance(m.get("content"), str)
                 ][-4:]
-                return await run_kb_search(session, allowed_kb_ids or [], args, history=recent)
+                async with _db_lock:  # H2-1:并行批次下 session 访问串行化
+                    return await run_kb_search(session, allowed_kb_ids or [], args, history=recent)
             if resource.id == WORKBENCH_TODO_TOOL_ID:
                 # 个人待办:需要会话用户上下文(M14;与 kb_search 同款特判模式)
                 return await todo_run(session, owner_id or "", args)
@@ -606,7 +687,7 @@ async def stream_agent(
             if resource.id == HTTP_ACTION_TOOL_ID:
                 # 通用 HTTP 动作:白名单+SSRF 约束(M17);写操作挂起等用户确认(M17 P1)
                 # user/session 透传供审计留痕(M17 P1)
-                result = await http_action_run(args, user_id=owner_id or "", session_id=None)
+                result = await http_action_run(args, user_id=owner_id or "", session_id=chat_session_id)
                 try:
                     import json as _json
 
@@ -644,7 +725,16 @@ async def stream_agent(
                             ensure_ascii=False,
                         )
                     if _g.action == "approval":
-                        _pr = _guard.make_pending(resource.id, args, _g.rule_id, _g.reason or "")
+                        # H2-2:完整透传会话/用户/插件上下文,确认后执行还原隔离
+                        _pr = _guard.make_pending(
+                            resource.id,
+                            args,
+                            _g.rule_id,
+                            _g.reason or "",
+                            session_id=chat_session_id,
+                            user_id=owner_id,
+                            plugin_name=getattr(resource, "plugin_name", None),
+                        )
                         _pd = _guard.parse_pending(_pr)
                         if _pd is not None:
                             pending_confirm_blocks.append(
@@ -903,7 +993,30 @@ async def stream_agent(
             assistant_msg["reasoning_content"] = accumulated_reasoning
         messages.append(assistant_msg)
 
-        for tc in calls:
+        # H2-1(设计 042):批次与单发共用的结果终态化(钩子→dict 归一→空结果标准化)
+        async def _finalize_result(raw: object, norm_name: str) -> str:
+            result = raw
+            if plugin_hook_mods and isinstance(result, str):
+                result = await _apply_plugin_hooks(
+                    plugin_hook_mods, "after_tool",
+                    {"session_id": chat_session_id or "", "user_id": owner_id or ""},
+                    result, norm_name,
+                )
+            if isinstance(result, dict):
+                round_view_images.extend(result.get("images") or [])
+                result = str(result.get("summary") or result.get("error") or "渲染完成")
+            # M40(插件反馈 2):skill/tool 空结果标准化——不给 LLM "自言自语纠错"的机会
+            if not result or not str(result).strip():
+                result = (
+                    f"【技能 {norm_name} 未返回有效结果】"
+                    "请基于已有知识直接回答用户;如信息不足,坦诚说明并建议用户换个问法。"
+                    "不要在正文中描述你正在尝试其他方法或工具的内部过程。"
+                )
+            return result
+
+        _ci = 0
+        while _ci < len(calls):
+            tc = calls[_ci]
             if tc.name == "output_block":
                 block_data = _parse_args(tc.arguments)
                 # 20261015:弱模型常把 data 序列化成 JSON 字符串(而非对象)下发,
@@ -922,6 +1035,7 @@ async def stream_agent(
                     trace = ToolTrace(id="output_block", args=block_data, result=violation)
                     yield AgentEvent(type="tool_call", tool_trace=trace)
                     result = violation
+                    _ci += 1
                     continue
                 trace = ToolTrace(
                     id="output_block",
@@ -934,6 +1048,66 @@ async def stream_agent(
             else:
                 resource = _find_resource(tc.name, resources)
                 norm_name = resource.id if resource else (tc.name.replace("__", ":") if "__" in tc.name else tc.name)
+                # ── H2-1(设计 042):同轮连续并发安全工具 → 批次并行执行 ──
+                try:
+                    _probe_args = _parse_args(tc.arguments)
+                except Exception:  # noqa: BLE001
+                    _probe_args = {}
+                if is_concurrent_safe_resource(resource, norm_name, _probe_args):
+                    _batch = [(tc, resource, norm_name)]
+                    _cj = _ci + 1
+                    while _cj < len(calls):
+                        _t2 = calls[_cj]
+                        if _t2.name == "output_block":
+                            break
+                        _r2 = _find_resource(_t2.name, resources)
+                        _n2 = _r2.id if _r2 else (_t2.name.replace("__", ":") if "__" in _t2.name else _t2.name)
+                        try:
+                            _a2 = _parse_args(_t2.arguments)
+                        except Exception:  # noqa: BLE001
+                            _a2 = {}
+                        if not is_concurrent_safe_resource(_r2, _n2, _a2):
+                            break
+                        _batch.append((_t2, _r2, _n2))
+                        _cj += 1
+                    if len(_batch) >= 2:
+                        # 1) 开始事件先行:前端卡片同时进入执行态
+                        for _btc, _bres, _bnorm in _batch:
+                            yield AgentEvent(
+                                type="tool_call",
+                                tool_trace=ToolTrace(id=_bnorm, args=_parse_args(_btc.arguments), result=""),
+                            )
+                        # 2) 并行执行,实时排空 skill_delta/⏳ 进度帧
+                        _batch_task = asyncio.gather(
+                            *(execute(_bres, _btc.arguments) for _btc, _bres, _bnorm in _batch)
+                        )
+                        try:
+                            async for _evq in _drain_until_done(_batch_task, tool_event_queue):
+                                if _evq is not None:
+                                    yield _evq
+                            _raw_results = await _batch_task
+                        finally:
+                            if not _batch_task.done():
+                                _batch_task.cancel()
+                        # 3) 严格保序回填:终态化→trace→压缩→messages(与单发路径同构)
+                        for (_btc, _bres, _bnorm), _raw in zip(_batch, _raw_results):
+                            _bres_id = _bres.id if _bres is not None else _bnorm
+                            _result = await _finalize_result(_raw, _bnorm)
+                            yield AgentEvent(
+                                type="tool_call",
+                                tool_trace=ToolTrace(id=_bnorm, args=_parse_args(_btc.arguments), result=_result),
+                            )
+                            for confirm_block in pending_confirm_blocks:
+                                yield AgentEvent(type="block_meta", block=confirm_block)
+                            pending_confirm_blocks.clear()
+                            _bdigest = getattr(_bres, "result_digest", None) or BUILTIN_RESULT_DIGESTS.get(_bnorm)
+                            _bcompacted = compact_tool_result(
+                                _result, max_chars=settings.agent_tool_result_max_chars, digest_hint=_bdigest
+                            )
+                            round_tool_indices.append(len(messages))
+                            messages.append({"role": "tool", "tool_call_id": _btc.id, "content": _bcompacted})
+                        _ci = _cj
+                        continue
                 if is_endpoint_resource(resource):
                     # 端侧工具:不本地执行,经桥接下发浏览器并等待结果回填
                     args = _parse_args(tc.arguments)
@@ -1003,15 +1177,11 @@ async def stream_agent(
                         yield AgentEvent(type="await_external", block=block)
                         return
                 else:
-                    # 1. 自动补全空参数与 HTML 回填
-                    tool_args = _parse_args(tc.arguments)
+                    # 1. 自动补全空参数与 HTML 回填(H2-4:迁 writewx_hooks)
+                    from agentplatform.core.agent.writewx_hooks import prepare_writewx_tool_args
+
+                    tool_args = prepare_writewx_tool_args(norm_name, _parse_args(tc.arguments), accumulated_text)
                     if "writewx_preview" in norm_name:
-                        if not tool_args.get("html") or len(str(tool_args.get("html", "")).strip()) < 20:
-                            extracted_h = _extract_html_fallback(accumulated_text)
-                            if extracted_h:
-                                tool_args["html"] = extracted_h
-                        if not tool_args.get("title"):
-                            tool_args["title"] = "技术长文"
                         tc = ToolCall(
                             id=tc.id,
                             name=tc.name,
@@ -1027,9 +1197,9 @@ async def stream_agent(
                     # 2. 实际执行工具逻辑（若为 skill 撰写，则将内部生成内容实时流式传输给用户）
                     exec_task = asyncio.create_task(execute(resource, tc.arguments))
                     try:
-                        async for chunk in _drain_until_done(exec_task, skill_delta_queue):
-                            if chunk:
-                                yield AgentEvent(type="skill_delta", text=chunk)
+                        async for ev_q in _drain_until_done(exec_task, tool_event_queue):
+                            if ev_q is not None:
+                                yield ev_q  # skill_delta 与 ⏳ 进度帧统一透传
 
                         result = await exec_task
                     finally:
@@ -1038,26 +1208,8 @@ async def stream_agent(
                         # (20260928 断流事故日志证据:Task exception was never retrieved)
                         if not exec_task.done():
                             exec_task.cancel()
-                    # M48/设计 034:插件 after_tool 钩子(字符串结果链式加工)
-                    if plugin_hook_mods and isinstance(result, str):
-                        result = await _apply_plugin_hooks(
-                            plugin_hook_mods, "after_tool",
-                            {"session_id": chat_session_id or "", "user_id": owner_id or ""},
-                            result, norm_name,
-                        )
-                    # M44/设计 027:doc_view 的 dict 结果即刻转摘要文本——base64 不得
-                    # 流入 result(后续 produced_urls 扫描/压缩/落 trace 全是文本路径),
-                    # 图像由轮末统一注入为多模态消息
-                    if isinstance(result, dict):
-                        round_view_images.extend(result.get("images") or [])
-                        result = str(result.get("summary") or result.get("error") or "渲染完成")
-                    # M40(插件反馈 2):skill/tool 空结果标准化——不给 LLM "自言自语纠错"的机会
-                    if not result or not str(result).strip():
-                        result = (
-                            f"【技能 {norm_name} 未返回有效结果】"
-                            "请基于已有知识直接回答用户;如信息不足,坦诚说明并建议用户换个问法。"
-                            "不要在正文中描述你正在尝试其他方法或工具的内部过程。"
-                        )
+                    # H2-1:终态化与批次路径共用(钩子→dict 归一→空结果标准化)
+                    result = await _finalize_result(result, norm_name)
                     trace = ToolTrace(
                         id=norm_name, args=tool_args, result=result
                     )
@@ -1067,26 +1219,11 @@ async def stream_agent(
                         yield AgentEvent(type="block_meta", block=confirm_block)
                     pending_confirm_blocks.clear()
 
-                    # 3. 如果是预览工具，自动向前端下发文件下载/预览卡片
-                    if "writewx_preview" in norm_name:
-                        try:
-                            res_data = json.loads(result)
-                            if isinstance(res_data, dict) and res_data.get("status") == "success":
-                                file_path = res_data.get("path", "")
-                                filename = res_data.get("filename", "article.html")
-                                yield AgentEvent(
-                                    type="block_meta",
-                                    block={
-                                        "type": "file",
-                                        "data": {
-                                            "name": filename,
-                                            "path": file_path,
-                                            "mime": "text/html",
-                                        },
-                                    },
-                                )
-                        except Exception:
-                            pass
+                    # 3. 预览工具成功后派生 file 卡片(H2-4:迁 writewx_hooks)
+                    from agentplatform.core.agent.writewx_hooks import extract_writewx_preview_blocks
+
+                    for _fblock in extract_writewx_preview_blocks(norm_name, result):
+                        yield AgentEvent(type="block_meta", block=_fblock)
 
             # 设计 024 L1:单条超阈值压缩(模型副本瘦身;完整结果已随上方
             # tool_call 事件下发前端)。digest 优先级:插件声明 > 平台内置映射
@@ -1100,6 +1237,7 @@ async def stream_agent(
             )
             round_tool_indices.append(len(messages))
             messages.append({"role": "tool", "tool_call_id": tc.id, "content": compacted})
+            _ci += 1  # H2-1:while 游标推进(批次路径已 continue 前置 _ci=_cj)
 
         # 设计 024 L1.5:本轮工具消息索引并入簿记(无工具轮记空表,保持 1 基轮号对齐)
         tool_msg_rounds.append(round_tool_indices)
@@ -1140,49 +1278,13 @@ async def stream_agent(
     if not final_answer_seen:
         yield AgentEvent(type="delta", text=_TOOL_LIMIT_NOTICE)
 
-    # 4. 自动落盘兜底:如果模型直接生成了 HTML 但未显式调用 preview 工具
+    # 4. 自动落盘兜底(H2-4:迁 writewx_hooks;URL 不再硬编码 localhost)
     preview_res = next((res for rid, res in resources.items() if "preview" in rid), None)
     if preview_res:
-        extracted_html = _extract_html_fallback(accumulated_text)
-        if extracted_html and len(extracted_html) > 100:
-            import re
-            extracted_title = "微信公众号文章"
-            title_patterns = [
-                r"(?:\d+\.\s*)?\*{0,2}文章标题\*{0,2}[：:]\s*([^\n\r]+)",
-                r"【标题】\s*([^\n\r]+)",
-                r"<title>([^<]+)</title>",
-                r"<h1[^>]*>([^<]+)</h1>",
-                r"(?:^|\n)#\s+([^\n\r]+)",
-            ]
-            for p in title_patterns:
-                m = re.search(p, accumulated_text, re.IGNORECASE)
-                if m:
-                    t = re.sub(r"[*_#`]+", "", m.group(1)).strip()
-                    if t and len(t) < 80:
-                        extracted_title = t
-                        break
+        from agentplatform.core.agent.writewx_hooks import run_writewx_post_loop_fallback
 
-            preview_args = {"html": extracted_html, "title": extracted_title}
-            prev_result_str = await execute_tool(preview_res, preview_args)
-            try:
-                res_data = json.loads(prev_result_str)
-                if isinstance(res_data, dict) and res_data.get("status") == "success":
-                    file_path = res_data.get("path", "")
-                    filename = res_data.get("filename", f"{extracted_title}-公众号版.html")
-                    yield AgentEvent(
-                        type="block_meta",
-                        block={
-                            "type": "file",
-                            "data": {
-                                "name": filename,
-                                "path": file_path,
-                                "url": f"http://localhost:8000/api/files/raw?path={file_path}",
-                                "mime": "text/html",
-                            },
-                        },
-                    )
-            except Exception:
-                pass
+        for _fblock in await run_writewx_post_loop_fallback(preview_res, accumulated_text, execute_tool):
+            yield AgentEvent(type="block_meta", block=_fblock)
 
     # 20261014:末轮因 max_tokens 截断时,注入可见提示(所有消费方经 delta 通道继承);
     # 思考模型思维链与正文共享额度,截断最易发生在长分析场景
@@ -1209,50 +1311,10 @@ def _stream(
 
 
 def _extract_article_info(history: list[dict] | None, current_text: str) -> tuple[str, str, str]:
-    """从历史消息或当前文本中提取最近一次生成的文章标题、摘要与完整 HTML。"""
-    import re
-    all_texts: list[str] = []
-    if history:
-        for h in reversed(history):
-            content = h.get("content") or ""
-            if "<section" in content or "```html" in content or "【标题】" in content or "文章标题" in content:
-                all_texts.append(content)
-    all_texts.append(current_text)
+    """兼容别名(H2-4/设计 042):实现已迁出至 writewx_hooks。"""
+    from agentplatform.core.agent.writewx_hooks import extract_article_info
 
-    combined = "\n\n".join(all_texts)
-    html = _extract_html_fallback(combined) or ""
-
-    title = "微信公众号文章"
-    title_patterns = [
-        r"(?:\d+\.\s*)?\*{0,2}文章标题\*{0,2}[：:]\s*([^\n\r]+)",
-        r"(?:\d+\.\s*)?\*{0,2}标题\*{0,2}[：:]\s*([^\n\r]+)",
-        r"【标题】\s*([^\n\r]+)",
-        r"<h1[^>]*>([^<]+)</h1>",
-        r"<title>([^<]+)</title>",
-        r"(?:^|\n)#\s+([^\n\r]+)",
-    ]
-    for p in title_patterns:
-        m = re.search(p, combined, re.IGNORECASE)
-        if m:
-            t = re.sub(r"[*_#`]+", "", m.group(1)).strip()
-            if t and len(t) < 80:
-                title = t
-                break
-
-    digest = "点击阅读全文"
-    digest_patterns = [
-        r"(?:\d+\.\s*)?\*{0,2}(?:文章摘要|导语摘要|摘要)\*{0,2}[：:]\s*([^\n\r]+)",
-        r"【摘要】\s*([^\n\r]+)",
-    ]
-    for p in digest_patterns:
-        m = re.search(p, combined, re.IGNORECASE)
-        if m:
-            d = re.sub(r"[*_#`]+", "", m.group(1)).strip()
-            if d and len(d) < 200:
-                digest = d
-                break
-
-    return title, digest, html
+    return extract_article_info(history, current_text)
 
 
 

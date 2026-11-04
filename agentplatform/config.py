@@ -78,6 +78,8 @@ class Settings(BaseSettings):
     decision_confidence_min: float = 0.8
     # ACP 出站委派(M49/设计 038-13):护栏——超时/单会话次数/输出截断
     acp_run_timeout_s: int = 300
+    # 单工具执行超时护栏(H2-4/设计 042;秒,0=不限时):防慢工具/死锁卡死整轮
+    agent_tool_timeout_s: int = 120
     acp_run_max_per_session: int = 3
     acp_run_output_max_chars: int = 8000
     # 20261017:调度器开关——本地开发机必须关闭,否则与云端生产调度器

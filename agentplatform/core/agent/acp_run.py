@@ -75,6 +75,10 @@ async def run(args: dict) -> str:
 
     workdir = Path(tempfile.mkdtemp(prefix=f"acp-{runner}-"))
     cmd = [*SUPPORTED_RUNNERS[runner], task]
+    # H2-3(设计 042):启动与逐行输出上报进度;无 stdout 的测试桩平滑回退 communicate
+    from agentplatform.sdk.base import report_progress
+
+    await report_progress(f"正在启动 {runner} 执行任务…")
     try:
         proc = await asyncio.create_subprocess_exec(
             *cmd,
@@ -83,7 +87,26 @@ async def run(args: dict) -> str:
             stderr=asyncio.subprocess.STDOUT,
         )
         try:
-            out, _ = await asyncio.wait_for(proc.communicate(), timeout=settings.acp_run_timeout_s)
+            out_lines: list[str] = []
+            stdout = getattr(proc, "stdout", None)
+            if stdout is not None and hasattr(stdout, "readline"):
+
+                async def _drain() -> None:
+                    while True:
+                        line = await stdout.readline()
+                        if not line:
+                            break
+                        s = line.decode("utf-8", errors="replace").rstrip()
+                        out_lines.append(s)
+                        if s.strip():
+                            await report_progress(f"[{runner} #{len(out_lines)}] {s[:80]}")
+
+                drain_task = asyncio.create_task(_drain())
+                await asyncio.wait_for(drain_task, timeout=settings.acp_run_timeout_s)
+                await proc.wait()
+                out = ("\n".join(out_lines)).encode()
+            else:
+                out, _ = await asyncio.wait_for(proc.communicate(), timeout=settings.acp_run_timeout_s)
         except asyncio.TimeoutError:
             proc.kill()
             return json.dumps(

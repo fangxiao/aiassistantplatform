@@ -6,11 +6,35 @@ Tool:确定性编程接口(函数或类)。Context 承载运行时上下文(会�
 
 from __future__ import annotations
 
+import contextvars
 import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Awaitable, Callable
+
+# H2-3(设计 042):工具内实时进度回调——loop 在执行工具前注入,把
+# report_progress(msg) 转成 SSE tool_call 进度帧;dev/独立运行时为 None 静默
+_ctx_progress_cb: contextvars.ContextVar[Callable[[str], Any] | None] = contextvars.ContextVar(
+    "tool_progress_cb", default=None
+)
+
+
+def set_progress_callback(cb: Callable[[str], Any] | None):
+    return _ctx_progress_cb.set(cb)
+
+
+def reset_progress_callback(token: contextvars.Token) -> None:
+    _ctx_progress_cb.reset(token)
+
+
+async def report_progress(message: str) -> None:
+    """模块级进度上报(工具函数内使用);未注入回调时静默(no-op)。"""
+    cb = _ctx_progress_cb.get()
+    if cb is not None:
+        r = cb(message)
+        if hasattr(r, "__await__"):
+            await r
 
 
 def get_plugin_data_dir(plugin_name: str | None = None) -> Path:
@@ -58,6 +82,19 @@ class Context:
     # 20261014:本轮用户消息携带的图片 URL 列表(平台注入,与 build_messages 同生命周期;
     # 错题带图录入等场景——工具可把题图 URL 存进业务数据供后续对比)
     images: list[str] = field(default_factory=list)
+    # H2-3(设计 042):实时进度回调(平台执行器注入;插件工具内
+    # `await ctx.report_progress("正在解析第 3 页…")` 即可向前端推进度帧)
+    on_progress: Callable[[str], Awaitable[None] | None] | None = None
+
+    async def report_progress(self, message: str) -> None:
+        """插件工具内上报实时进度(如: await ctx.report_progress("正在解析第 3 页…"))。"""
+        if self.on_progress is not None:
+            r = self.on_progress(message)
+            if hasattr(r, "__await__"):
+                await r
+        else:
+            # 未注入实例回调时回落模块级 ContextVar 通道(dev/独立运行为静默 no-op)
+            await report_progress(message)
 
     @property
     def data_dir(self) -> Path:

@@ -564,7 +564,13 @@ function ChatHome() {
         action === "input.form" ||
         action.endsWith("form_submit") ||
         Boolean(value && typeof value === "object" && Array.isArray((value as { fields?: unknown }).fields));
-      const isConfirm = action === "input.confirm" || action.endsWith("confirm");
+      // H2-2(设计 042):守卫与 HTTP 写确认 action 形如 guard:<id>/
+      // http_action:<id>,同样需要触发 /continue 自动续跑(此前点击无下文)
+      const isConfirm =
+        action === "input.confirm" ||
+        action.endsWith("confirm") ||
+        action.startsWith("guard:") ||
+        action.startsWith("http_action:");
       if (isFormSubmit || isConfirm) {
         setStreaming(true);
         const asstId = nid("a");

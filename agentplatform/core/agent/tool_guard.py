@@ -148,19 +148,70 @@ def evaluate(tool_id: str, args: dict) -> GuardDecision:
 _PENDING: dict[str, dict] = {}
 
 
-def make_pending(tool_id: str, args: dict, rule_id: str, reason: str) -> str:
-    """登记挂起并返回 pending JSON(loop 原样回填,前端渲染确认框)。"""
+def _pending_store_path() -> Path:
+    return Path.home() / ".agentplatform" / "security" / "pending_approvals.json"
+
+
+def _save_pending_store() -> None:
+    """_PENDING 落盘(H2-2/设计 042):容忍重启与多 Worker 丢失。"""
+    try:
+        p = _pending_store_path()
+        p.parent.mkdir(parents=True, exist_ok=True)
+        now = time.time()
+        live = {k: v for k, v in _PENDING.items() if now - v["created_at"] <= _PENDING_TTL_S}
+        p.write_text(json.dumps(live, ensure_ascii=False), encoding="utf-8")
+    except OSError:
+        pass  # 落盘失败不阻断挂起流程(内存态仍可用)
+
+
+def _load_pending_entry(confirm_id: str) -> dict | None:
+    """取挂起项:内存优先,miss 时回落盘(跨进程/重启后)。"""
+    if confirm_id in _PENDING:
+        return _PENDING[confirm_id]
+    try:
+        p = _pending_store_path()
+        if not p.exists():
+            return None
+        data = json.loads(p.read_text(encoding="utf-8"))
+        entry = data.get(confirm_id)
+        if isinstance(entry, dict):
+            _PENDING[confirm_id] = entry
+            return entry
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def make_pending(
+    tool_id: str,
+    args: dict,
+    rule_id: str,
+    reason: str,
+    *,
+    session_id: str | None = None,
+    user_id: str | None = None,
+    plugin_name: str | None = None,
+) -> str:
+    """登记挂起并返回 pending JSON(loop 原样回填,前端渲染确认框)。
+
+    H2-2:session_id/user_id/plugin_name 完整记录——确认后执行需还原用户
+    隔离与插件上下文(此前 Context(session_id=None, user_id=None) 丢失)。
+    """
     confirm_id = uuid.uuid4().hex[:12]
     _PENDING[confirm_id] = {
         "tool_id": tool_id,
         "args": args,
         "rule_id": rule_id,
         "created_at": time.time(),
+        "session_id": session_id,
+        "user_id": user_id,
+        "plugin_name": plugin_name,
     }
     # 过期清理
     now = time.time()
     for k in [k for k, v in _PENDING.items() if now - v["created_at"] > _PENDING_TTL_S]:
         _PENDING.pop(k, None)
+    _save_pending_store()
     return json.dumps(
         {
             "pending": True,
@@ -185,28 +236,54 @@ def parse_pending(result: str) -> dict | None:
     return None
 
 
-async def confirm_and_run(confirm_id: str, approved: bool) -> str:
-    """用户裁决后执行/取消(interact 侧调用)。"""
-    entry = _PENDING.pop(confirm_id, None)
+async def confirm_and_run(
+    confirm_id: str,
+    approved: bool,
+    *,
+    session_id: str | None = None,
+    user_id: str | None = None,
+    db: "AsyncSession | None" = None,
+) -> str:
+    """用户裁决后执行/取消(interact 侧调用)。
+
+    H2-2:优先复用调用方会话(同请求事务可见);Context 从挂起记录还原
+    会话/用户/插件上下文(修复 20261104 前错误导入+空上下文断链)。
+    """
+    entry = _load_pending_entry(confirm_id)
     if entry is None:
         return json.dumps({"ok": False, "cancelled": False, "error": "确认已过期(10 分钟)"}, ensure_ascii=False)
+    _PENDING.pop(confirm_id, None)
+    _save_pending_store()
     if not approved:
         return json.dumps({"ok": False, "cancelled": True, "error": "用户取消", "rule": entry["rule_id"]}, ensure_ascii=False)
     # 延迟导入避免环;与 loop._execute_inner 的通用执行同构
-    from agentplatform.core.agent.context import Context
+    from agentplatform.sdk.base import Context
+
     from agentplatform.core.agent.executor import execute_tool
     from agentplatform.core.registry.service import resolve
 
-    from sqlalchemy.ext.asyncio import AsyncSession  # noqa: F401
     from agentplatform.core.db.engine import SessionLocal
 
-    async with SessionLocal() as db:
-        resource = await resolve(db, entry["tool_id"])
+    async def _execute(db2) -> str:
+        resource = await resolve(db2, entry["tool_id"])
         if resource is None:
             return json.dumps({"ok": False, "error": f"工具不存在: {entry['tool_id']}"}, ensure_ascii=False)
         args = dict(entry["args"])  # 守卫仅在 loop 闸门,确认路径直接执行不过闸
         try:
-            out = await execute_tool(resource, args, ctx=Context(session_id=None, user_id=None))
+            out = await execute_tool(
+                resource,
+                args,
+                ctx=Context(
+                    session_id=session_id or entry.get("session_id"),
+                    user_id=user_id or entry.get("user_id"),
+                    plugin_name=entry.get("plugin_name"),
+                ),
+            )
         except Exception as exc:  # noqa: BLE001
             return json.dumps({"ok": False, "error": f"执行失败: {exc}"}, ensure_ascii=False)
-    return out if isinstance(out, str) else json.dumps(out, ensure_ascii=False, default=str)
+        return out if isinstance(out, str) else json.dumps(out, ensure_ascii=False, default=str)
+
+    if db is not None:
+        return await _execute(db)
+    async with SessionLocal() as db2:
+        return await _execute(db2)

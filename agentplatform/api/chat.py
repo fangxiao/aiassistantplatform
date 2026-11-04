@@ -519,6 +519,19 @@ async def _checkpointed_agent_sse(
                 round_tool_seen = False
             elif ev.type == "tool_call" and ev.tool_trace is not None:
                 t = ev.tool_trace
+                if getattr(ev, "is_progress", False):
+                    # H2-3(设计 042):进度帧仅下发 SSE,不触发检查点 flush/commit
+                    # (高频进度刷库无谓;终态帧到达时自然会落检查点)
+                    yield sse(
+                        "tool_call",
+                        {
+                            "kind": t.id.split(":", 1)[0],
+                            "name": t.id,
+                            "args": t.args,
+                            "result": t.result,
+                        },
+                    )
+                    continue
                 if not round_tool_seen:
                     round_tool_seen = True
                     round_text = "".join(text_parts[round_start:])
@@ -908,18 +921,23 @@ async def continue_after_interaction(
         )
 
     async def event_stream():
-        from agentplatform.core.message.service import MessageRole
+        # H2-2(设计 042):复用 build_history(含摘要/清洗/压缩),从后往前
+        # 定位最后一条 user 作为本轮输入,其余全量作为 prior_history——
+        # 此前隐式拆尾在"末尾为 assistant 回执"时截错消息
+        from agentplatform.core.message.service import build_history
 
-        msgs = await list_messages(session, sid)
-        last_user = next((m for m in reversed(msgs) if m.role == MessageRole.user), None)
-        if last_user is None:
+        history = await build_history(session, sid)
+        last_user_idx = next(
+            (i for i in range(len(history) - 1, -1, -1) if history[i]["role"] == "user"), None
+        )
+        if last_user_idx is None:
             yield sse("error", {"code": "chat_error", "message": "没有可续跑的交互回填消息"})
             return
-        content = ""
-        for b in last_user.blocks or []:
-            if b.get("type") == "markdown":
-                content = (b.get("data") or {}).get("text", "")
-        agent_events = agent_stream_for_session(session, sid, content, save_input=False)
+        content = history[last_user_idx]["content"]
+        prior = history[:last_user_idx]
+        agent_events = agent_stream_for_session(
+            session, sid, content, save_input=False, prior_history=prior
+        )
         async for chunk in _with_sse_heartbeat_agen(_checkpointed_agent_sse(session, sid, agent_events)):
             yield chunk
 

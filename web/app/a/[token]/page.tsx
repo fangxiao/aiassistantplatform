@@ -290,6 +290,50 @@ export default function AssistantAccessPage({ params }: { params: { token: strin
   };
 
   // M39:交互组件回调(input.select/confirm/form 等)——白牌页此前未接线导致组件"死"
+  // H2-2(设计 042):把 SSE 响应流泵进占位 assistant 消息(与 send 同款帧处理)
+  const pumpSse = async (resp: Response, patch: (fn: (m: ChatMessage) => ChatMessage) => void) => {
+    if (!resp.ok || !resp.body) throw new Error(`HTTP ${resp.status}`);
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder();
+    let buf = "";
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      let idx: number;
+      while ((idx = buf.indexOf("\n\n")) >= 0) {
+        const frame = buf.slice(0, idx);
+        buf = buf.slice(idx + 2);
+        let ev = "message";
+        let data = "";
+        for (const line of frame.split("\n")) {
+          if (line.startsWith("event: ")) ev = line.slice(7);
+          else if (line.startsWith("data: ")) data += line.slice(6);
+        }
+        if (!data) continue;
+        let d: unknown = data;
+        try {
+          d = JSON.parse(data);
+        } catch {
+          /* 保留原文 */
+        }
+        if (ev === "delta") {
+          const t = (d as { text?: string }).text ?? "";
+          patch((m) => ({ ...m, reasoning: undefined, text: m.text + t }));
+        } else if (ev === "reasoning") {
+          const t = (d as { text?: string }).text ?? "";
+          patch((m) => ({ ...m, reasoning: (m.reasoning ?? "") + t }));
+        } else if (ev === "block_meta") {
+          patch((m) => ({ ...m, blocks: [...(m.blocks ?? []), d as ContentBlock] }));
+        } else if (ev === "tool_call") {
+          patch((m) => ({ ...m, toolCalls: [...(m.toolCalls ?? []), d as ToolCallInfo] }));
+        } else if (ev === "error") {
+          patch((m) => ({ ...m, text: m.text + `\n\n[错误] ${(d as { message?: string }).message ?? "未知"}` }));
+        }
+      }
+    }
+  };
+
   const handleInteract = async (action: string, value: unknown, args?: Record<string, unknown>) => {
     const sid = currentSessionId;
     if (!sid) return;
@@ -311,6 +355,36 @@ export default function AssistantAccessPage({ params }: { params: { token: strin
           toolCalls: [],
         };
         setMessages((ms) => [...ms, newMsg]);
+      }
+      // H2-2(设计 042):表单/确认/守卫/HTTP 写确认 → /continue 自动续跑
+      // (与主站同构;guard:<id> 与 http_action:<id> 此前不触发,点击无下文)
+      const isFormSubmit =
+        action === "input.form" ||
+        action.endsWith("form_submit") ||
+        Boolean(value && typeof value === "object" && Array.isArray((value as { fields?: unknown }).fields));
+      const isConfirm =
+        action === "input.confirm" ||
+        action.endsWith("confirm") ||
+        action.startsWith("guard:") ||
+        action.startsWith("http_action:");
+      if (isFormSubmit || isConfirm) {
+        setStreaming(true);
+        const asstId = `a-${Date.now()}`;
+        setMessages((ms) => [...ms, { id: asstId, role: "assistant", text: "", blocks: [], toolCalls: [] }]);
+        const patch = (fn: (m: ChatMessage) => ChatMessage) =>
+          setMessages((ms) => ms.map((m) => (m.id === asstId ? fn(m) : m)));
+        try {
+          const cresp = await fetch(`${API_BASE}/chat/sessions/${sid}/continue`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json", ...getAuthHeader() },
+            body: JSON.stringify({}),
+          });
+          await pumpSse(cresp, patch);
+        } catch {
+          patch((m) => ({ ...m, text: m.text || "[续跑已中断]" }));
+        } finally {
+          setStreaming(false);
+        }
       }
     } catch {
       // 交互失败静默(组件本地状态不受影响)

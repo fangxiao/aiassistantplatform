@@ -85,10 +85,22 @@ async def run(db, args: dict, *, user_id: str | None = None) -> str:
 
     parts: list[str] = []
     tok = _ctx_depth.set(_ctx_depth.get() + 1)  # 子运行深度 +1(chat 层据此停注入派发工具)
+    # H2-3(设计 042):成员子会话关键节点上报进度(派发/工具调用/生成字数)
+    from agentplatform.sdk.base import report_progress
+
+    await report_progress(f"正在派发任务给成员助手 {target}…")
+    _reported_len = 0
     try:
         async for ev in agent_stream_for_session(db, sub.id, message, save_input=True):
             if ev.type == "delta" and ev.text:
                 parts.append(ev.text)
+                _reported_len += len(ev.text)
+                if _reported_len % 80 < len(ev.text):
+                    await report_progress(f"[{target}] 正在生成回复 ({_reported_len} 字)…")
+            elif ev.type == "tool_call" and ev.tool_trace is not None and not getattr(
+                ev, "is_progress", False
+            ):
+                await report_progress(f"[{target}] 调用工具 {ev.tool_trace.id}")
     finally:
         _ctx_depth.reset(tok)
     reply = "".join(parts).strip()

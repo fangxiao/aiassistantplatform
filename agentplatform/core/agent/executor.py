@@ -109,9 +109,15 @@ async def execute_tool(resource: SkillTool, args: dict, ctx: Context | None = No
 
     if resource.id in _DEV_REGISTRY:
         impl = _DEV_REGISTRY[resource.id]
-        result = impl(args)
-        if hasattr(result, "__await__"):
-            result = await result
+        # H2-1/H2-4(设计 042):同步实现走线程池——不阻塞事件循环,
+        # 同轮并行批次才真正并行,超时护栏也才能按时触发
+        import asyncio as _aio
+        import inspect as _insp
+
+        if _insp.iscoroutinefunction(impl):
+            result = await impl(args)
+        else:
+            result = await _aio.to_thread(impl, args)
         return result if isinstance(result, str) else str(result)
 
     module = resolve_impl(resource)
@@ -126,10 +132,14 @@ async def execute_tool(resource: SkillTool, args: dict, ctx: Context | None = No
         raise AgentExecError(f"资源 {resource.id} 缺少 run 实现")
 
     try:
-        if ctx is not None and "ctx" in inspect.signature(run_fn).parameters:
-            result = run_fn(**args, ctx=ctx)
+        import asyncio as _aio
+
+        takes_ctx = ctx is not None and "ctx" in inspect.signature(run_fn).parameters
+        if inspect.iscoroutinefunction(run_fn):
+            result = run_fn(**args, ctx=ctx) if takes_ctx else run_fn(**args)
         else:
-            result = run_fn(**args)
+            # H2-1/H2-4(设计 042):同步实现走线程池,并行批次与超时护栏的前提
+            result = await _aio.to_thread(run_fn, **args, ctx=ctx) if takes_ctx else await _aio.to_thread(run_fn, **args)
     except TypeError:
         result = run_fn(args) if callable(run_fn) else str(run_fn)
 
