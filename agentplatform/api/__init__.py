@@ -28,6 +28,7 @@ from agentplatform.api import (
     mcp,
     memory,
     notify,
+    openai_compat,
     plugins,
     registry,
     scheduler,
@@ -66,5 +67,6 @@ api_router.include_router(study.router)
 api_router.include_router(tasks.router)
 api_router.include_router(workbench.router)
 api_router.include_router(scheduler.router)
+api_router.include_router(openai_compat.router)
 
 

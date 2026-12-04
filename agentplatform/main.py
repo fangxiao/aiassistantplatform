@@ -136,8 +136,12 @@ async def lifespan(app: FastAPI):
     reaper.cancel()
 
 
+from agentplatform.api import api_router, openai_compat as _openai_compat_api
+
 app = FastAPI(title="agentplatform", version="0.1.0", lifespan=lifespan)
 app.include_router(api_router, prefix="/api")
+# OpenAI 兼容根路径(/v1/models, /v1/chat/completions;与 /api/v1/* 双路径共存)
+app.include_router(_openai_compat_api.router)
 
 # 前端跨域(dev:localhost:3000;来源按 CORS_ORIGINS 环境变量覆盖)
 app.add_middleware(
