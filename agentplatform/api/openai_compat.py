@@ -21,6 +21,8 @@ from agentplatform.core.auth.dependencies import get_current_user
 from agentplatform.core.auth.model import User
 from agentplatform.core.chat.service import ChatError, agent_stream_for_session
 from agentplatform.core.db.session import get_session as get_db_session
+from agentplatform.core.kb import pipeline as kb_pipeline
+from agentplatform.core.kb import service as kb_service
 from agentplatform.core.message.service import save_assistant_message
 from agentplatform.core.plugin.loader import is_plugin_visible
 from agentplatform.core.plugin.manifest import infer_display_name
@@ -355,3 +357,114 @@ async def chat_completions(
         yield "data: [DONE]\n\n"
 
     return StreamingResponse(sse_gen(), media_type="text/event-stream")
+
+
+_MAX_CLIP_CHARS = 500_000
+
+
+class ClipDocumentIn(BaseModel):
+    """外部剪藏文本入库请求体(/v1/knowledge-bases/{kb_id}/documents)。"""
+
+    title: str = Field(..., min_length=1, max_length=120)
+    content: str = Field(..., min_length=1)
+    source_url: str | None = None
+    source: str | None = "baize"
+    tags: list[str] = Field(default_factory=list)
+
+
+@router.get("/knowledge-bases")
+async def list_writable_knowledge_bases(
+    session: AsyncSession = Depends(get_db_session),
+    user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    """返回当前令牌有写权限的知识库列表(供外部客户端 AI 自动归类推荐)。"""
+    rows = await kb_service.list_visible_kbs(session, str(user.id))
+    data: list[dict[str, Any]] = []
+    for kb in rows:
+        if not await kb_service.can_write(session, kb, user):
+            continue
+        data.append(
+            {
+                "id": str(kb.id),
+                "name": kb.name,
+                "description": kb.description or "",
+                "doc_count": int(kb.doc_count or 0),
+            }
+        )
+    return {"data": data}
+
+
+@router.post("/knowledge-bases/{kb_id}/documents", status_code=201)
+async def clip_document_to_kb(
+    kb_id: str,
+    payload: ClipDocumentIn,
+    session: AsyncSession = Depends(get_db_session),
+    user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    """向指定知识库写入一条文本/Markdown 记录并异步切片向量化。"""
+    try:
+        parsed_kb_id = uuid.UUID(kb_id)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=404,
+            detail={"code": "not_found", "message": f"知识库不存在: {kb_id}"},
+        ) from exc
+
+    kb = await kb_service.get_kb(session, parsed_kb_id)
+    if kb is None:
+        raise HTTPException(
+            status_code=404,
+            detail={"code": "not_found", "message": f"知识库不存在: {kb_id}"},
+        )
+    if not await kb_service.can_write(session, kb, user):
+        raise HTTPException(
+            status_code=403,
+            detail={"code": "forbidden", "message": "无权写入该知识库"},
+        )
+
+    body_text = payload.content.strip()
+    if not body_text:
+        raise HTTPException(
+            status_code=422,
+            detail={"code": "validation_error", "message": "content 不能为空"},
+        )
+    if len(body_text) > _MAX_CLIP_CHARS:
+        raise HTTPException(
+            status_code=413,
+            detail={
+                "code": "payload_too_large",
+                "message": f"单条内容超过字数上限({_MAX_CLIP_CHARS} 字符)",
+            },
+        )
+
+    meta_lines: list[str] = []
+    if payload.source_url and payload.source_url.strip():
+        meta_lines.append(f"> 来源：{payload.source_url.strip()}")
+    clean_tags = [t.strip() for t in payload.tags if isinstance(t, str) and t.strip()]
+    if clean_tags:
+        meta_lines.append(f"> 标签：{' '.join(f'#{t}' for t in clean_tags)}")
+    full_md = ("\n".join(meta_lines) + "\n\n" + body_text) if meta_lines else body_text
+
+    try:
+        doc = await kb_service.add_document_from_text(
+            session,
+            kb,
+            user,
+            title=payload.title.strip(),
+            content=full_md,
+            mime="text/markdown",
+            source={"app": (payload.source or "api").strip() or "api"},
+        )
+    except kb_service.KbError as exc:
+        raise HTTPException(
+            status_code=422,
+            detail={"code": "kb_error", "message": str(exc)},
+        ) from exc
+
+    await session.commit()
+    kb_pipeline.enqueue_document(doc.id)
+    return {
+        "id": str(doc.id),
+        "kb_id": str(kb.id),
+        "status": "processing",
+    }

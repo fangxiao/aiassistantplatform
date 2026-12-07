@@ -165,3 +165,101 @@ async def test_chat_completions_unknown_model_404(deployed_client: AsyncClient) 
         },
     )
     assert r.status_code == 404
+
+
+async def test_v1_knowledge_bases_list_and_clip_document(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 创建两个知识库,验证 /v1/knowledge-bases 返回格式
+    kb_resp = await client.post(
+        "/api/kb/kbs",
+        json={"name": "公众号写作素材库", "slug": "wx_materials", "description": "收录 AI 实战案例与爆款选题"},
+    )
+    assert kb_resp.status_code == 201
+    kb_id = kb_resp.json()["id"]
+
+    r_list = await client.get("/v1/knowledge-bases")
+    assert r_list.status_code == 200
+    items = r_list.json()["data"]
+    hit = next((x for x in items if x["id"] == kb_id), None)
+    assert hit is not None
+    assert hit["name"] == "公众号写作素材库"
+    assert hit["description"] == "收录 AI 实战案例与爆款选题"
+    assert isinstance(hit["doc_count"], int)
+
+    # 拦截异步入队,验证剪藏入库主路径
+    enqueued: list = []
+    monkeypatch.setattr(openai_compat.kb_pipeline, "enqueue_document", lambda did: enqueued.append(did))
+
+    r_clip = await client.post(
+        f"/v1/knowledge-bases/{kb_id}/documents",
+        json={
+            "title": "网页剪藏示例",
+            "content": "这是一段从网页划词剪藏的要点内容。",
+            "source_url": "https://example.com/article/123",
+            "source": "baize",
+            "tags": ["网页剪藏", "AI"],
+        },
+    )
+    assert r_clip.status_code == 201
+    clip_body = r_clip.json()
+    assert clip_body["kb_id"] == kb_id
+    assert clip_body["status"] == "processing"
+    assert clip_body["id"]
+    assert len(enqueued) == 1
+
+    # 404: 不存在的知识库
+    r_404 = await client.post(
+        "/v1/knowledge-bases/not-a-uuid/documents",
+        json={"title": "t", "content": "c"},
+    )
+    assert r_404.status_code == 404
+
+    # 422: 空白内容
+    r_422 = await client.post(
+        f"/v1/knowledge-bases/{kb_id}/documents",
+        json={"title": "空白", "content": "   "},
+    )
+    assert r_422.status_code == 422
+
+    # 413: 超长内容
+    r_413 = await client.post(
+        f"/v1/knowledge-bases/{kb_id}/documents",
+        json={"title": "超长", "content": "a" * (openai_compat._MAX_CLIP_CHARS + 1)},
+    )
+    assert r_413.status_code == 413
+
+
+async def test_v1_knowledge_base_clip_forbidden_403(
+    client: AsyncClient, session: AsyncSession
+) -> None:
+    from agentplatform.core.auth.dependencies import get_current_user
+    from agentplatform.core.auth.model import UserRole
+    from agentplatform.core.auth.service import create_user
+    from agentplatform.main import app
+
+    # admin 创建私有库
+    kb_resp = await client.post(
+        "/api/kb/kbs",
+        json={"name": "私有库", "slug": "private_kb", "description": "仅本人可写", "visibility": "private"},
+    )
+    assert kb_resp.status_code == 201
+    kb_id = kb_resp.json()["id"]
+
+    # 切换为另一个普通用户 → 不可见且不可写(403)
+    other = await create_user(session, "other-clip@test.dev", "password123", UserRole.user)
+    await session.commit()
+    saved = app.dependency_overrides[get_current_user]
+    app.dependency_overrides[get_current_user] = lambda: other
+    try:
+        r_list = await client.get("/v1/knowledge-bases")
+        assert r_list.status_code == 200
+        assert all(x["id"] != kb_id for x in r_list.json()["data"])
+
+        r_403 = await client.post(
+            f"/v1/knowledge-bases/{kb_id}/documents",
+            json={"title": "越权测试", "content": "不应写入"},
+        )
+        assert r_403.status_code == 403
+    finally:
+        app.dependency_overrides[get_current_user] = saved
