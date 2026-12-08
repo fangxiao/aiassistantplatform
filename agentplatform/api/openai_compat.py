@@ -468,3 +468,45 @@ async def clip_document_to_kb(
         "kb_id": str(kb.id),
         "status": "processing",
     }
+
+
+class DecideRequest(BaseModel):
+    """决策模型单题快速判定请求(/v1/decide)。"""
+
+    state: str | dict[str, Any] = Field(..., description="待判定的上下文文本或结构化对象")
+    question: str = Field(..., min_length=1, max_length=1000, description="决策指令/题目")
+    criteria: dict[str, str] | None = Field(
+        default=None,
+        description="选择题候选标签 {标签: 一句描述}(≤26个);省略表示是否题(yes_no)",
+    )
+
+
+@router.post("/decide")
+async def v1_decide(
+    payload: DecideRequest,
+    user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    """对外开放的 200ms 级快速决策接口(复用 tool:decide, 支持 PAT/JWT)。"""
+    from agentplatform.core.agent.decide_tool import run as decide_run
+
+    if payload.criteria is not None:
+        if not payload.criteria:
+            raise HTTPException(
+                status_code=422,
+                detail={"code": "validation_error", "message": "criteria 不能为空对象,省略表示是否题"},
+            )
+        if len(payload.criteria) > 26:
+            raise HTTPException(
+                status_code=422,
+                detail={"code": "validation_error", "message": "criteria 候选标签不能超过 26 个"},
+            )
+
+    raw = await decide_run(
+        {
+            "state": payload.state,
+            "question": payload.question,
+            "criteria": payload.criteria,
+        },
+        user_id=str(user.id),
+    )
+    return json.loads(raw)

@@ -263,3 +263,65 @@ async def test_v1_knowledge_base_clip_forbidden_403(
         assert r_403.status_code == 403
     finally:
         app.dependency_overrides[get_current_user] = saved
+
+
+async def test_v1_decide_choice_and_yes_no(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agentplatform.core.agent import decision as decision_mod
+
+    class FakeKevJev:
+        async def ask(self, state, questions):
+            q = questions["decision"]
+            if q["type"] == "choice":
+                return {
+                    "decision": {
+                        "choice": "wx_materials",
+                        "confidence": 0.92,
+                        "probabilities": {"wx_materials": 0.92, "compliance": 0.08},
+                    }
+                }
+            return {"decision": {"noul": 0.88}}
+
+    monkeypatch.setattr(decision_mod, "KevJevClient", FakeKevJev)
+
+    # 1. 选择题 (choice)
+    r1 = await client.post(
+        "/v1/decide",
+        json={
+            "state": "这是一篇关于公众号爆款标题写作技巧的文章",
+            "question": "选择最匹配的知识库",
+            "criteria": {
+                "wx_materials": "公众号写作素材库",
+                "compliance": "线下业务合规风控库",
+            },
+        },
+    )
+    assert r1.status_code == 200
+    b1 = r1.json()
+    assert b1["ok"] is True
+    assert b1["type"] == "choice"
+    assert b1["answer"] == "wx_materials"
+    assert b1["confidence"] == 0.92
+
+    # 2. 是否题 (yes_no)
+    r2 = await client.post(
+        "/api/v1/decide",
+        json={
+            "state": "这篇文章深度拆解了最新的大模型推理优化方案",
+            "question": "是否值得推送到每日技术精选晨报？",
+        },
+    )
+    assert r2.status_code == 200
+    b2 = r2.json()
+    assert b2["ok"] is True
+    assert b2["type"] == "yes_no"
+    assert b2["answer"] is True
+    assert b2["probability"] == 0.88
+
+    # 3. 空 criteria 校验 422
+    r3 = await client.post(
+        "/v1/decide",
+        json={"state": "abc", "question": "q", "criteria": {}},
+    )
+    assert r3.status_code == 422
