@@ -1,0 +1,336 @@
+"""统一语音服务层实现(反哺清单 P0-1)。
+
+- 多级容灾 ASR: 小米 mimo-v2.5-asr (多 Key 轮询 + ffmpeg 16kHz WAV 转码)
+               -> 硅基流动 FunAudioLLM/SenseVoiceSmall
+               -> Groq whisper-large-v3-turbo
+- 多引擎 TTS:   小米 mimo-v2.5-tts (9 款拟人音色 + 多 Key 轮询)
+               -> 硅基流动 CosyVoice2
+               -> 免费 edge-tts (方言与特色音色兜底)
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import io
+import logging
+import re
+import subprocess
+import tempfile
+import time
+from pathlib import Path
+from typing import Any
+
+import httpx
+
+from agentplatform.config import settings
+
+logger = logging.getLogger(__name__)
+
+_MIMO_KEY_IDX = 0
+
+VOICES: list[dict[str, str]] = [
+    {"id": "mimo:冰糖", "label": "🌟 甜酷聊天·冰糖", "desc": "小米 MiMo 2.5 语音大模型，自然松弛、中文地名极稳", "sample": "哎你看，前面这边都挺好逛的，吃的特别多！", "lang": "zh", "provider": "mimo"},
+    {"id": "mimo:茉莉", "label": "🌟 温柔知性·茉莉", "desc": "小米 MiMo 2.5 语音大模型，柔和治愈适合沉浸听故事", "sample": "穿过这道门，几百年的故事仿佛一下子活了过来。", "lang": "zh", "provider": "mimo"},
+    {"id": "mimo:苏打", "label": "🌟 阳光清爽·苏打", "desc": "小米 MiMo 2.5 语音大模型，轻快有活力的伴游搭子", "sample": "走吧，顺着这条路往前走，前面有个宝藏看点！", "lang": "zh", "provider": "mimo"},
+    {"id": "mimo:白桦", "label": "🌟 沉稳故事·白桦", "desc": "小米 MiMo 2.5 语音大模型，磁性低沉讲历史超有代入感", "sample": "话说当年，就在你脚下这片土地，曾上演过不少传奇故事。", "lang": "zh", "provider": "mimo"},
+    {"id": "mimo:mimo_default", "label": "🌟 经典伴游·MiMo", "desc": "小米 MiMo 2.5 语音大模型，标准自然聊天感", "sample": "这里真的很有味道，我们慢慢逛，我边走边讲给你听。", "lang": "zh", "provider": "mimo"},
+    {"id": "zh-TW-HsiaoChenNeural", "label": "温柔台湾腔", "desc": "松弛治愈，完全没有广播味", "sample": "这里真的很有味道耶，我们慢慢逛，我讲给你听。", "lang": "zh", "provider": "edge-tts"},
+    {"id": "zh-HK-HiuMaanNeural", "label": "地道粤语女声", "desc": "自然港粤口语，氛围拉满", "sample": "喂你睇下前面呢度，真系好靓呀，我同你讲下佢背后嘅故事啦！", "lang": "zh", "provider": "edge-tts"},
+    {"id": "zh-HK-WanLungNeural", "label": "地道粤语男声", "desc": "沉稳粤语男声，讲故事超有味", "sample": "行过嚟睇睇呢边啦，呢度以前发生过好多有趣嘅故事㗎！", "lang": "zh", "provider": "edge-tts"},
+    {"id": "zh-CN-liaoning-XiaobeiNeural", "label": "幽默东北风", "desc": "自带段子手喜感，唠嗑超接地气", "sample": "哎呀妈呀，这地方历史可带劲了，听我给你唠唠！", "lang": "zh", "provider": "edge-tts"},
+    {"id": "zh-CN-shaanxi-XiaoniNeural", "label": "爽朗陕西腔", "desc": "逛古迹名胜氛围感直接拉满", "sample": "额给你说，这老早以前可是个了不得的好地方！", "lang": "zh", "provider": "edge-tts"},
+    {"id": "zh-CN-YunxiaNeural", "label": "萌趣亲子声", "desc": "俏皮可爱，亲子互动神器", "sample": "小朋友快看呀，屋顶上躲着一排神奇的小神兽呢！", "lang": "zh", "provider": "edge-tts"},
+    {"id": "zh-CN-XiaoyiNeural", "label": "活泼闺蜜风 (免费)", "desc": "微软神经语音，轻快爱聊天", "sample": "哎你看前面那块儿，我给你讲个特好玩的事儿！", "lang": "zh", "provider": "edge-tts"},
+    {"id": "mimo:Chloe", "label": "🌟 Casual Local · Chloe", "desc": "Xiaomi MiMo 2.5 TTS, natural American friend", "sample": "Hey, look right up there! Here is a fun story about this spot.", "lang": "en", "provider": "mimo"},
+    {"id": "mimo:Mia", "label": "🌟 Warm Guide · Mia", "desc": "Xiaomi MiMo 2.5 TTS, warm & expressive", "sample": "Step a little closer—this place hides a fascinating secret.", "lang": "en", "provider": "mimo"},
+    {"id": "mimo:Milo", "label": "🌟 Friendly Buddy · Milo", "desc": "Xiaomi MiMo 2.5 TTS, relaxed male companion", "sample": "Let's stroll over here—this place has a wild backstory.", "lang": "en", "provider": "mimo"},
+    {"id": "mimo:Dean", "label": "🌟 Storyteller · Dean", "desc": "Xiaomi MiMo 2.5 TTS, rich narrative voice", "sample": "What a spot! Ready to hear the local legend behind it?", "lang": "en", "provider": "mimo"},
+]
+
+
+class VoiceError(Exception):
+    """语音服务错误。"""
+
+
+def _mimo_keys() -> list[str]:
+    return [k.strip() for k in (settings.voice_mimo_api_keys or "").split(",") if k.strip()]
+
+
+def _next_mimo_keys() -> list[str]:
+    global _MIMO_KEY_IDX
+    keys = _mimo_keys()
+    if not keys:
+        return []
+    start = _MIMO_KEY_IDX % len(keys)
+    _MIMO_KEY_IDX += 1
+    return keys[start:] + keys[:start]
+
+
+def list_voices(lang: str | None = None) -> list[dict[str, str]]:
+    """返回统一音色目录(可按语言筛选)。"""
+    if not lang:
+        return list(VOICES)
+    target = lang.strip().lower()
+    return [v for v in VOICES if v["lang"].lower() == target]
+
+
+def clean_for_speech(text: str) -> str:
+    """清理 Markdown 符号与代码块，让 TTS 朗读自然无噪音。"""
+    cleaned = re.sub(r"```[\s\S]*?```", "", text or "")
+    cleaned = re.sub(r"[#*`_~>\[\]]+", "", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    return cleaned
+
+
+def convert_to_wav_sync(audio_bytes: bytes, suffix: str) -> bytes | None:
+    """用 ffmpeg 将手机录音 (webm/m4a/mp4/ogg) 转为 16kHz 单声道 WAV。"""
+    if suffix.lower() in (".wav", ".mp3"):
+        return audio_bytes
+    try:
+        with tempfile.NamedTemporaryFile(suffix=suffix, delete=True) as src, tempfile.NamedTemporaryFile(
+            suffix=".wav", delete=True
+        ) as dst:
+            src.write(audio_bytes)
+            src.flush()
+            res = subprocess.run(
+                ["ffmpeg", "-y", "-i", src.name, "-ar", "16000", "-ac", "1", "-f", "wav", dst.name],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=8,
+            )
+            if res.returncode == 0:
+                return Path(dst.name).read_bytes()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("ffmpeg wav convert failed: %s", exc)
+    return None
+
+
+async def transcribe_audio(
+    audio_bytes: bytes,
+    *,
+    filename: str = "recording.webm",
+    content_type: str = "audio/webm",
+    lang: str = "zh",
+    context: str = "",
+) -> dict[str, Any]:
+    """多级容灾语音转文字: MiMo ASR -> 硅基流动 SenseVoiceSmall -> Groq Whisper。"""
+    if not audio_bytes:
+        raise VoiceError("录音文件为空")
+
+    t0 = time.monotonic()
+    suffix = Path(filename or "recording.webm").suffix or ".webm"
+    language = "en" if (lang or "").lower().startswith("en") else "zh"
+    hint = (context or "").strip()
+    if language == "zh":
+        prompt_text = f"以下是普通话语音提问，上下文：{hint}。" if hint else "以下是普通话语音提问。"
+    else:
+        prompt_text = f"User voice query, context: {hint}." if hint else "User voice query."
+
+    # 1. 主通道: 小米 mimo-v2.5-asr (多 Key 轮询)
+    mimo_keys = _next_mimo_keys()
+    if mimo_keys:
+        mimo_fmt = "mp3" if suffix.lower() == ".mp3" else "wav"
+        mimo_bytes = (
+            audio_bytes
+            if suffix.lower() in (".mp3", ".wav")
+            else await asyncio.to_thread(convert_to_wav_sync, audio_bytes, suffix)
+        )
+        if mimo_bytes:
+            b64_audio = base64.b64encode(mimo_bytes).decode("ascii")
+            base = settings.voice_mimo_base_url.rstrip("/")
+            for api_key in mimo_keys:
+                try:
+                    async with httpx.AsyncClient(timeout=20.0, trust_env=False) as client:
+                        resp = await client.post(
+                            f"{base}/chat/completions",
+                            headers={
+                                "Authorization": f"Bearer {api_key}",
+                                "Content-Type": "application/json",
+                                "User-Agent": "Mozilla/5.0",
+                            },
+                            json={
+                                "model": settings.voice_mimo_asr_model,
+                                "messages": [
+                                    {
+                                        "role": "user",
+                                        "content": [
+                                            {
+                                                "type": "input_audio",
+                                                "input_audio": {"data": b64_audio, "format": mimo_fmt},
+                                            }
+                                        ],
+                                    }
+                                ],
+                            },
+                        )
+                    if resp.status_code < 400:
+                        asr_text = (
+                            resp.json().get("choices", [{}])[0].get("message", {}).get("content") or ""
+                        ).strip()
+                        if asr_text:
+                            return {
+                                "text": asr_text,
+                                "provider": "mimo",
+                                "latency_ms": int((time.monotonic() - t0) * 1000),
+                            }
+                    logger.warning("ASR (mimo) HTTP %s: %s", resp.status_code, resp.text[:160])
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("ASR (mimo) error: %s", exc)
+
+    # 2. 二/三级容灾: 硅基流动 SenseVoiceSmall + Groq whisper-large-v3-turbo
+    providers: list[tuple[str, str, str, str, str | None]] = []
+    sf_item = (
+        ("siliconflow", settings.voice_siliconflow_base_url.rstrip("/"), settings.voice_siliconflow_api_key, settings.voice_siliconflow_asr_model, None)
+        if settings.voice_siliconflow_base_url and settings.voice_siliconflow_api_key
+        else None
+    )
+    groq_item = (
+        ("groq", settings.voice_groq_base_url.rstrip("/"), settings.voice_groq_api_key, settings.voice_groq_asr_model, settings.voice_groq_proxy or None)
+        if settings.voice_groq_base_url and settings.voice_groq_api_key
+        else None
+    )
+    if language == "zh":
+        for item in (sf_item, groq_item):
+            if item:
+                providers.append(item)
+    else:
+        for item in (groq_item, sf_item):
+            if item:
+                providers.append(item)
+
+    for pname, base_url, api_key, model_name, proxy_url in providers:
+        try:
+            async with httpx.AsyncClient(timeout=25.0, proxy=proxy_url, trust_env=False) as client:
+                form_data: dict[str, str] = {"model": model_name}
+                if pname == "groq":
+                    form_data["language"] = language
+                    form_data["prompt"] = prompt_text
+                resp = await client.post(
+                    f"{base_url}/audio/transcriptions",
+                    headers={"Authorization": f"Bearer {api_key}", "User-Agent": "Mozilla/5.0"},
+                    data=form_data,
+                    files={"file": (filename, audio_bytes, content_type)},
+                )
+            if resp.status_code < 400:
+                asr_text = (resp.json().get("text") or "").strip()
+                asr_text = re.sub(r"[\U0001F300-\U0001FAFF\u2600-\u27BF]+$", "", asr_text).strip()
+                return {
+                    "text": asr_text,
+                    "provider": pname,
+                    "latency_ms": int((time.monotonic() - t0) * 1000),
+                }
+            logger.warning("ASR (%s) HTTP %s: %s", pname, resp.status_code, resp.text[:160])
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("ASR (%s) error: %s", pname, exc)
+
+    raise VoiceError("未配置可用的 ASR 通道或所有语音识别通道均不可用")
+
+
+async def synthesize_speech(
+    text: str,
+    *,
+    voice: str | None = None,
+    rate: str = "+7%",
+) -> tuple[bytes, str]:
+    """多引擎文字转语音: MiMo -> CosyVoice2 -> edge-tts 兜底; 返回 (audio_bytes, media_type)。"""
+    cleaned = clean_for_speech(text)
+    if not cleaned:
+        raise VoiceError("待合成文本为空")
+    if len(cleaned) > 1200:
+        cleaned = cleaned[:1200]
+
+    target_voice = (voice or settings.voice_default_tts_voice).strip() or settings.voice_default_tts_voice
+
+    # 1. 小米 MiMo 2.5 TTS (多 Key 轮询 + 故障自动回落)
+    if target_voice.startswith("mimo:"):
+        mimo_keys = _next_mimo_keys()
+        if mimo_keys:
+            mimo_voice = target_voice.split(":", 1)[1] or "mimo_default"
+            is_en = mimo_voice in ("Chloe", "Mia", "Milo", "Dean")
+            style_hint = (
+                "Speak like a warm, relaxed local friend strolling together. Natural pacing, crisp pronunciation."
+                if is_en
+                else "像老朋友并肩散步聊天一样自然松弛，语速适中略轻快，中文地名与专有名词连贯清晰不断字。"
+            )
+            base = settings.voice_mimo_base_url.rstrip("/")
+            for api_key in mimo_keys:
+                try:
+                    async with httpx.AsyncClient(timeout=25.0, trust_env=False) as client:
+                        resp = await client.post(
+                            f"{base}/chat/completions",
+                            headers={
+                                "Authorization": f"Bearer {api_key}",
+                                "Content-Type": "application/json",
+                                "User-Agent": "Mozilla/5.0",
+                            },
+                            json={
+                                "model": settings.voice_mimo_tts_model,
+                                "messages": [
+                                    {"role": "user", "content": style_hint},
+                                    {"role": "assistant", "content": cleaned},
+                                ],
+                                "audio": {"format": "mp3", "voice": mimo_voice},
+                            },
+                        )
+                    if resp.status_code < 400:
+                        aud = resp.json().get("choices", [{}])[0].get("message", {}).get("audio") or {}
+                        b64 = aud.get("data") or ""
+                        if b64:
+                            return base64.b64decode(b64), "audio/mpeg"
+                    logger.warning("MiMo TTS HTTP %s: %s", resp.status_code, resp.text[:160])
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("MiMo TTS error: %s", exc)
+        target_voice = settings.voice_default_tts_voice
+
+    # 2. 硅基流动 CosyVoice2
+    if (
+        target_voice.startswith("FunAudioLLM/")
+        and settings.voice_siliconflow_base_url
+        and settings.voice_siliconflow_api_key
+    ):
+        try:
+            model_id = target_voice.split(":", 1)[0]
+            base = settings.voice_siliconflow_base_url.rstrip("/")
+            async with httpx.AsyncClient(timeout=25.0, trust_env=False) as client:
+                resp = await client.post(
+                    f"{base}/audio/speech",
+                    headers={
+                        "Authorization": f"Bearer {settings.voice_siliconflow_api_key}",
+                        "Content-Type": "application/json",
+                        "User-Agent": "Mozilla/5.0",
+                    },
+                    json={
+                        "model": model_id,
+                        "voice": target_voice,
+                        "input": cleaned,
+                        "response_format": "mp3",
+                    },
+                )
+            if resp.status_code < 400 and resp.content:
+                return resp.content, "audio/mpeg"
+            logger.warning("CosyVoice2 TTS HTTP %s: %s", resp.status_code, resp.text[:160])
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("CosyVoice2 TTS error: %s", exc)
+        target_voice = settings.voice_default_tts_voice
+
+    # 3. 免费 edge-tts 兜底
+    try:
+        import edge_tts  # type: ignore[import-untyped]
+    except ImportError as exc:
+        raise VoiceError("未安装 edge-tts 依赖(请安装 edge-tts 或配置 MiMo/SiliconFlow TTS 通道)") from exc
+
+    try:
+        comm = edge_tts.Communicate(text=cleaned, voice=target_voice, rate=rate)
+        buf = io.BytesIO()
+        async for chunk in comm.stream():
+            if chunk.get("type") == "audio":
+                buf.write(chunk["data"])
+        audio_bytes = buf.getvalue()
+        if not audio_bytes:
+            raise VoiceError("edge-tts 未返回音频数据")
+        return audio_bytes, "audio/mpeg"
+    except VoiceError:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        raise VoiceError(f"语音合成失败: {exc}") from exc

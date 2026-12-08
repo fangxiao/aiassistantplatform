@@ -472,10 +472,17 @@ async def search_kb(
     db: AsyncSession = Depends(get_session),
     user: User = Depends(get_current_user),
 ) -> dict:
-    """检索测试(WebUI 调试框;与 tool:kb_search 同一检索链路)。"""
+    """检索测试(WebUI 调试框;与 tool:kb_search 同一检索链路;分数为 RRF 混合口径)。"""
     kb = await _get_visible_kb(kb_id, db, user)
     raw = await run_kb_search(db, [kb.id], {"query": payload.query, "top_k": payload.top_k})
-    return json.loads(raw)
+    data = json.loads(raw)
+    if isinstance(data, dict):
+        data.setdefault("score_type", "rrf")
+        data.setdefault(
+            "score_note",
+            "RRF 混合排序分(非 0~1 余弦相似度, Rank 1 约 0.0167, 请勿用 >=0.3 阈值过滤)",
+        )
+    return data
 
 
 @router.get("/kbs/{kb_id}/members", response_model=list[KbMemberOut])

@@ -35,6 +35,7 @@ from agentplatform.api import (
     specs,
     study,
     tasks,
+    voice,
     workbench,
 )
 
@@ -68,5 +69,6 @@ api_router.include_router(tasks.router)
 api_router.include_router(workbench.router)
 api_router.include_router(scheduler.router)
 api_router.include_router(openai_compat.router)
+api_router.include_router(voice.router)
 
 

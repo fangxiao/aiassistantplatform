@@ -12,8 +12,9 @@ ENV PYTHONUNBUFFERED=1 \
 # 国内网络可加速(构建时传入): docker compose build --build-arg UV_INDEX=https://pypi.tuna.tsinghua.edu.cn/simple
 ARG UV_INDEX=
 
-# 安装 uv
+# 安装 uv + ffmpeg(统一语音服务层 ASR 音频转码用)
 COPY --from=ghcr.io/astral-sh/uv:0.9.26 /uv /uvx /bin/
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
 

@@ -8,25 +8,35 @@
 其余一律 404(不泄露存在性)。
 """
 
+import json
 import secrets
+import time
 import uuid
+from collections import defaultdict, deque
+from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from fastapi import APIRouter, Body, Depends, HTTPException, Request
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from agentplatform.config import settings
 from agentplatform.core.auth.dependencies import (
     get_current_user,
     get_optional_current_user,
 )
 from agentplatform.core.auth.model import User, UserRole
 from agentplatform.core.auth.service import create_user
+from agentplatform.core.chat.service import ChatError, agent_stream_for_session
 from agentplatform.core.db.session import get_session
+from agentplatform.core.kb import service as kb_service
 from agentplatform.core.message.model import Message
+from agentplatform.core.message.service import save_assistant_message
 from agentplatform.core.plugin.loader import is_plugin_owner
 from agentplatform.core.plugin.model import Plugin, PluginReviewStatus
 from agentplatform.core.session.model import Session
+from agentplatform.core.session.service import create_session
 
 router = APIRouter(prefix="/assistant-access", tags=["assistant-access"])
 
@@ -105,20 +115,206 @@ async def join(
     }
 
 
+class PublishAccessIn(BaseModel):
+    """公开应用发布配置(可选服务端静默绑定 default_kb_ids)。"""
+
+    default_kb_ids: list[uuid.UUID] | None = None
+
+
 @router.post("/plugins/{plugin_id}/publish")
 async def publish_access(
     plugin_id: uuid.UUID,
+    payload: PublishAccessIn | None = Body(default=None),
     session: AsyncSession = Depends(get_session),
     user: User = Depends(get_current_user),
 ) -> dict:
-    """发布/轮换访问令牌(仅 owner/admin)。"""
+    """发布/轮换访问令牌(仅 owner/admin),支持同步配置服务端静默绑定的 default_kb_ids。"""
     plugin = await session.get(Plugin, plugin_id)
     if plugin is None or not _is_owner(plugin, user):
         raise HTTPException(status_code=404, detail={"code": "not_found", "message": "插件不存在"})
+    if payload is not None and payload.default_kb_ids is not None:
+        valid_ids: list[str] = []
+        for kid in payload.default_kb_ids:
+            kb = await kb_service.get_kb(session, kid)
+            if kb is None or not await kb_service.can_read(session, kb, str(user.id), user=user):
+                raise HTTPException(
+                    status_code=404,
+                    detail={"code": "not_found", "message": f"知识库不存在或无权绑定: {kid}"},
+                )
+            valid_ids.append(str(kb.id))
+        plugin.mounted_kb_ids = list(dict.fromkeys(valid_ids))
     token = secrets.token_urlsafe(12)
     plugin.access_token = token
     await session.commit()
-    return {"access_token": token, "url": f"/a/{token}"}
+    return {
+        "access_token": token,
+        "url": f"/a/{token}",
+        "public_chat_url": f"/api/assistant-access/{token}/chat",
+        "default_kb_ids": list(plugin.mounted_kb_ids or []),
+    }
+
+
+_PUBLIC_IP_MIN_HITS: dict[str, deque[float]] = defaultdict(deque)
+_PUBLIC_IP_DAY_HITS: dict[str, deque[float]] = defaultdict(deque)
+
+
+def _check_public_rate_limit(client_ip: str, token: str) -> None:
+    """公开免登录入口按 IP+token 限流(每分钟 + 每日双门槛)。"""
+    if settings.e2e_no_ratelimit:
+        return
+    now = time.monotonic()
+    key = f"{token}:{client_ip}"
+    per_min = max(1, int(settings.public_app_rate_limit_per_min))
+    per_day = max(per_min, int(settings.public_app_daily_limit))
+
+    min_q = _PUBLIC_IP_MIN_HITS[key]
+    while min_q and now - min_q[0] > 60.0:
+        min_q.popleft()
+    if len(min_q) >= per_min:
+        raise HTTPException(
+            status_code=429,
+            detail={"code": "rate_limited", "message": "请求过于频繁，请稍后再试"},
+        )
+
+    day_q = _PUBLIC_IP_DAY_HITS[key]
+    while day_q and now - day_q[0] > 86400.0:
+        day_q.popleft()
+    if len(day_q) >= per_day:
+        raise HTTPException(
+            status_code=429,
+            detail={"code": "daily_quota_exceeded", "message": "今日公开体验次数已达上限"},
+        )
+
+    min_q.append(now)
+    day_q.append(now)
+
+
+class PublicChatMessage(BaseModel):
+    role: str
+    content: str
+
+
+class PublicChatIn(BaseModel):
+    """公开免登录应用对话入参(服务端强制忽略任何客户端 kb_ids,防越权)。"""
+
+    content: str = Field(..., min_length=1, max_length=10000)
+    history: list[PublicChatMessage] = Field(default_factory=list)
+    images: list[str] = Field(default_factory=list)
+    stream: bool = True
+
+
+@router.post("/{token}/chat")
+async def public_app_chat(
+    token: str,
+    payload: PublicChatIn,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+    user: User | None = Depends(get_optional_current_user),
+) -> Any:
+    """公开免登录应用对话(反哺清单 P0-2):
+
+    - 仅过审助手开放(未过审 404,owner 预览除外);
+    - 强制使用助手服务端静默绑定的 mounted_kb_ids,忽略客户端 kb_ids 防越权;
+    - 内置按 IP 每分钟/每日限流保护上游额度。
+    """
+    plugin = await _plugin_by_token(session, token, user)
+    if plugin.review_status != PluginReviewStatus.approved and not _is_owner(plugin, user):
+        raise HTTPException(status_code=404, detail={"code": "not_found", "message": "访问链接无效或助手未发布"})
+
+    client_ip = (
+        (request.headers.get("x-forwarded-for") or "").split(",")[0].strip()
+        or (request.client.host if request.client else "unknown")
+    )
+    _check_public_rate_limit(client_ip, token)
+
+    safe_images = [img for img in payload.images[:4] if isinstance(img, str) and img.startswith("data:image/")]
+    prior_history = [
+        {"role": m.role, "content": m.content}
+        for m in payload.history[-16:]
+        if m.role in ("user", "assistant") and m.content.strip()
+    ]
+
+    # 强制 mounted_kb_ids=[] —— 检索范围严格由 resolve_allowed_kb_ids 从 plugin.mounted_kb_ids 注入
+    chat_sess = await create_session(
+        session,
+        plugin_id=plugin.id,
+        title=f"[公开] {payload.content.strip()[:40]}",
+        user_id=str(user.id) if user else None,
+        mounted_kb_ids=[],
+    )
+    await session.commit()
+
+    if not payload.stream:
+        text_parts: list[str] = []
+        transition_parts: list[str] = []
+        round_buf: list[str] = []
+        usage: dict[str, Any] | None = None
+        try:
+            async for ev in agent_stream_for_session(
+                session,
+                chat_sess.id,
+                payload.content,
+                images=safe_images or None,
+                prior_history=prior_history,
+            ):
+                if ev.type == "delta" and ev.text:
+                    round_buf.append(ev.text)
+                elif ev.type == "round_end":
+                    if ev.had_tool_calls:
+                        transition_parts.extend(round_buf)
+                    else:
+                        text_parts.extend(round_buf)
+                    round_buf = []
+                elif ev.type == "done":
+                    if round_buf:
+                        text_parts.extend(round_buf)
+                        round_buf = []
+                    usage = ev.usage
+        except ChatError as exc:
+            raise HTTPException(
+                status_code=503, detail={"code": "chat_error", "message": str(exc)}
+            ) from exc
+
+        reply = "".join(text_parts).strip() or "".join(transition_parts).strip()
+        if reply:
+            await save_assistant_message(session, chat_sess.id, [{"type": "text", "text": reply}])
+            await session.commit()
+        return {
+            "session_id": str(chat_sess.id),
+            "reply": reply,
+            "usage": usage or {},
+        }
+
+    def _sse(event: str, data: dict[str, Any]) -> str:
+        return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+
+    async def sse_gen():
+        chunks: list[str] = []
+        usage: dict[str, Any] | None = None
+        try:
+            async for ev in agent_stream_for_session(
+                session,
+                chat_sess.id,
+                payload.content,
+                images=safe_images or None,
+                prior_history=prior_history,
+            ):
+                if ev.type == "delta" and ev.text:
+                    chunks.append(ev.text)
+                    yield _sse("delta", {"text": ev.text})
+                elif ev.type == "done":
+                    usage = ev.usage
+        except Exception as exc:  # noqa: BLE001
+            yield _sse("error", {"message": str(exc)})
+            return
+
+        reply = "".join(chunks).strip()
+        if reply:
+            await save_assistant_message(session, chat_sess.id, [{"type": "text", "text": reply}])
+            await session.commit()
+        yield _sse("done", {"session_id": str(chat_sess.id), "usage": usage or {}})
+
+    return StreamingResponse(sse_gen(), media_type="text/event-stream")
 
 
 @router.get("/plugins/{plugin_id}/stats")

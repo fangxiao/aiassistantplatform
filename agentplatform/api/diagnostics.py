@@ -111,16 +111,46 @@ async def _probe_search() -> CheckResult:
         if settings.web_search_provider == "searxng":
             import httpx
 
-            async with httpx.AsyncClient(timeout=8) as client:
-                resp = await client.get(f"{settings.searxng_base_url.rstrip('/')}/healthz")
-            if resp.status_code in (200, 404):  # searxng 无 /healthz 时 404 也算可达
-                return CheckResult(name="search", ok=True, latency_ms=int((time.monotonic() - t0) * 1000),
-                                   detail=f"SearXNG 可达({settings.searxng_base_url}),provider=searxng 免费无限")
-            return CheckResult(name="search", ok=False, detail=f"SearXNG 响应异常: HTTP {resp.status_code}")
+            base = settings.searxng_base_url.rstrip("/")
+            async with httpx.AsyncClient(timeout=10) as client:
+                resp = await client.get(f"{base}/search", params={"q": "health", "format": "json"})
+            latency_ms = int((time.monotonic() - t0) * 1000)
+            if resp.status_code != 200:
+                return CheckResult(
+                    name="search",
+                    ok=False,
+                    latency_ms=latency_ms,
+                    detail=f"SearXNG 响应异常: HTTP {resp.status_code}",
+                )
+            try:
+                body = resp.json()
+            except Exception:  # noqa: BLE001
+                return CheckResult(
+                    name="search",
+                    ok=False,
+                    latency_ms=latency_ms,
+                    detail="SearXNG 返回非 JSON 响应",
+                )
+            results = body.get("results") or []
+            unresponsive = body.get("unresponsive_engines") or []
+            unresponsive_text = str(unresponsive).lower()
+            if not results and ("proxy error" in unresponsive_text or "proxy" in unresponsive_text):
+                return CheckResult(
+                    name="search",
+                    ok=False,
+                    latency_ms=latency_ms,
+                    detail=f"unhealthy (warp proxy down): SearXNG 结果为空且引擎报代理错误 ({len(unresponsive)} 个失败)",
+                )
+            return CheckResult(
+                name="search",
+                ok=True,
+                latency_ms=latency_ms,
+                detail=f"SearXNG 可达({base}),命中 {len(results)} 条,provider=searxng",
+            )
         if not settings.web_search_api_key:
             return CheckResult(name="search", ok=False,
                                detail="未配置(WEB_SEARCH_API_KEY 或切换 WEB_SEARCH_PROVIDER=searxng)")
-        return CheckResult(name="search", ok=True, detail=f"provider=tavily,key 已配置")
+        return CheckResult(name="search", ok=True, detail="provider=tavily,key 已配置")
     except Exception as exc:  # noqa: BLE001
         return CheckResult(name="search", ok=False, detail=f"搜索服务不可达: {type(exc).__name__}")
 

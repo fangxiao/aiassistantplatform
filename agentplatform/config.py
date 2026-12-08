@@ -229,6 +229,27 @@ class Settings(BaseSettings):
     # 精神一致(旧共享工作区为空库,自动挂载只产生噪音);存量会话不受影响
     kb_shared_workspace_slug: str = ""
 
+    # 统一语音服务层(core/voice,反哺清单 P0-1)
+    voice_mimo_base_url: str = "https://api.xiaomimimo.com/v1"
+    voice_mimo_api_keys: str = ""  # 逗号分隔多 Key 轮询
+    voice_mimo_asr_model: str = "mimo-v2.5-asr"
+    voice_mimo_tts_model: str = "mimo-v2.5-tts"
+    voice_siliconflow_base_url: str = "https://api.siliconflow.cn/v1"
+    voice_siliconflow_api_key: str = ""
+    voice_siliconflow_asr_model: str = "FunAudioLLM/SenseVoiceSmall"
+    voice_groq_base_url: str = "https://api.groq.com/openai/v1"
+    voice_groq_api_key: str = ""
+    voice_groq_asr_model: str = "whisper-large-v3-turbo"
+    voice_groq_proxy: str = ""
+    voice_default_tts_voice: str = "zh-CN-XiaoyiNeural"
+
+    # 公开免登录应用发布模式限流(assistant_access,反哺清单 P0-2)
+    public_app_rate_limit_per_min: int = 20
+    public_app_daily_limit: int = 200
+
+    # 高德 LBS 公共工具包(tool:geo_*,反哺清单 P1-1)
+    amap_key: str = ""
+
 
 settings = Settings()
 
