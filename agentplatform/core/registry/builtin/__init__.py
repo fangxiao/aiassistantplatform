@@ -14,6 +14,7 @@ from agentplatform.core.agent.decide_tool import RESOURCE as _decide_resource
 from agentplatform.core.agent.file_doc import RESOURCE as _file_doc_resource
 from agentplatform.core.agent.html_render import RESOURCE as _html_render_resource
 from agentplatform.core.agent.http_action import RESOURCE as _http_action_resource
+from agentplatform.core.agent.image_edit import RESOURCE as _image_edit_resource
 from agentplatform.core.agent.image_gen import RESOURCE as _image_gen_resource
 from agentplatform.core.agent.notify_tool import RESOURCE as _notify_tool_resource
 from agentplatform.core.agent.team import RESOURCE as _team_dispatch_resource
@@ -68,6 +69,7 @@ ALL: tuple[ResourceMeta, ...] = (
     _workbench_todo_resource,
     _web_search_resource,
     _image_gen_resource,
+    _image_edit_resource,
     _html_render_resource,
     _memory_resource,
     _http_action_resource,

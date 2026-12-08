@@ -29,6 +29,9 @@ class RenderRequest(BaseModel):
     html: str
     formats: list[str] = ["pdf"]
     scale: int = 2
+    width: int = PAGE_W
+    height: int = PAGE_H
+    full_page: bool = True
 
 
 def _data_url_html(html: str) -> str:
@@ -52,13 +55,17 @@ async def render(req: RenderRequest) -> dict:
 
     from playwright.async_api import async_playwright
 
+    vw = max(320, min(int(req.width or PAGE_W), 2560))
+    vh = max(320, min(int(req.height or PAGE_H), 4096))
+    custom_viewport = vw != PAGE_W or vh != PAGE_H
+
     files: dict[str, str | list[str]] = {}
     pages = 0
     async with async_playwright() as p:
         browser = await p.chromium.launch(args=["--no-sandbox"])
         try:
             page = await browser.new_page(
-                viewport={"width": PAGE_W, "height": PAGE_H},
+                viewport={"width": vw, "height": vh},
                 device_scale_factor=max(1, min(req.scale, 4)),
             )
             await page.goto(_data_url_html(req.html), wait_until="networkidle")
@@ -74,18 +81,26 @@ async def render(req: RenderRequest) -> dict:
                     _data_url_html(req.html + '<a id="__print_anchor"></a>') + "#print",
                     wait_until="networkidle",
                 )
-                pdf_bytes = await page.pdf(width="13.333in", height="7.5in", print_background=True)
+                pdf_w = f"{vw / 96:.3f}in" if custom_viewport else "13.333in"
+                pdf_h = f"{vh / 96:.3f}in" if custom_viewport else "7.5in"
+                pdf_bytes = await page.pdf(width=pdf_w, height=pdf_h, print_background=True)
                 files["pdf"] = base64.b64encode(pdf_bytes).decode()
 
             if "png" in formats or "pptx" in formats:
                 shots: list[str] = []
-                total = pages or 1
-                for n in range(1, total + 1):
-                    await page.goto(_data_url_html(req.html) + f"#/{n}", wait_until="networkidle")
-                    png = await page.screenshot(full_page=True)
+                if custom_viewport and pages == 0:
+                    # 竖屏海报/长图模式: 不强制 hash #/N 跳转, 直接按指定视口截图
+                    png = await page.screenshot(full_page=bool(req.full_page))
                     shots.append(base64.b64encode(png).decode())
+                    pages = 1
+                else:
+                    total = pages or 1
+                    for n in range(1, total + 1):
+                        await page.goto(_data_url_html(req.html) + f"#/{n}", wait_until="networkidle")
+                        png = await page.screenshot(full_page=bool(req.full_page))
+                        shots.append(base64.b64encode(png).decode())
+                    pages = total
                 files["png"] = shots
-                pages = total
 
             if "pptx" in formats:
                 from pptx import Presentation

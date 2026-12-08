@@ -545,6 +545,12 @@ function ChatHome() {
       return;
     }
 
+    if (action === "plugin.send_message") {
+      const text = String(value ?? "").trim();
+      if (text) void handleSend(text);
+      return;
+    }
+
     try {
       const resp = await interactBlock(current.id, nid("block"), action, value, args);
       if (resp.blocks && resp.blocks.length > 0) {

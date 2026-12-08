@@ -26,7 +26,7 @@ export function BlockRenderer({ block, onInteract }: BlockRendererProps) {
 
   // 插件自定义渲染器(设计 028):plugin.<renderer_id> 前缀走插件自带 ESM
   if (block.type.startsWith("plugin.")) {
-    return <PluginRenderer block={block} />;
+    return <PluginRenderer block={block} onInteract={onInteract} />;
   }
 
   const Component = registry.resolve(block.type);

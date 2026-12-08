@@ -115,9 +115,12 @@ async def agent_stream_for_session(
     # 打磨⑥:单文档即问——拉取文档正文(pdf 解析/md·txt 直读),注入 prompt
     # hub 20261021-1736:会话级附件常驻(当轮 + 历史轮 file 块回溯)
     doc_context, _session_doc_urls = await _load_session_doc_context(session, session_id, docs)
+    # P0-2: 将用户上传的 data:image/* 同步落盘至 uploads 并转为签名 URL,
+    # 便于后续 tool:image_edit 直接读取原图而无需 LLM 复述 base64
+    persisted_images = [_persist_data_url_image(u) for u in (images or [])]
     if save_input:
         await save_user_message(
-            session, session_id, user_message, images=images, docs=docs
+            session, session_id, user_message, images=persisted_images or images, docs=docs
         )
 
     plugin = await get_plugin(session, sess.plugin_id) if sess.plugin_id else None
@@ -258,8 +261,14 @@ async def agent_stream_for_session(
     effective_message = (
         f"{doc_context}\n\n---\n\n用户问题: {user_message}" if doc_context else user_message
     )
-    # LLM 载荷内联图片(网关零外拉);ctx/落库仍用原 URL
-    llm_images = [_inline_image(u) for u in (images or [])]
+    # P0-2: 当轮有上传图时在送给 LLM 的提示中附轻量图片引用元信息(不写 DB 原文)
+    if persisted_images:
+        refs = ", ".join(f"image_{i}={u}" for i, u in enumerate(persisted_images))
+        effective_message = f"{effective_message}\n\n[已上传图片: {refs}]"
+    # 会话级图片上下文:当轮优先,无当轮图时回溯历史用户图片供 tool:image_edit latest_user_image 使用
+    session_images = persisted_images or await _collect_recent_user_images(session, session_id)
+    # LLM 载荷内联图片(网关零外拉);ctx/落库仍用签名 URL
+    llm_images = [_inline_image(u) for u in persisted_images]
     async for ev in stream_agent(
         session,
         client,
@@ -280,7 +289,7 @@ async def agent_stream_for_session(
         display_name=(plugin.manifest or {}).get("display_name") if plugin else None,
         allowed_kb_ids=allowed_kb_ids,
         memories=memories,
-        images=images,
+        images=session_images or None,
         inline_images=llm_images,
         chat_session_id=str(session_id),
     ):
@@ -408,6 +417,59 @@ def _load_doc_digest(url: str) -> str:
         )
     except Exception:  # noqa: BLE001 摘要失败静默(不阻塞对话)
         return ""
+
+
+def _persist_data_url_image(url: str) -> str:
+    """将用户上传的 data:image/* 落盘至 ~/.agentplatform/uploads/ 并返回签名 URL。
+
+    已是服务端 URL 或解码失败时原样返回(不阻塞对话)。
+    """
+    import base64
+    from pathlib import Path as _Path
+
+    if not isinstance(url, str) or not url.startswith("data:image/"):
+        return url
+    try:
+        header, b64 = url.split(",", 1)
+        mime = header.split(";")[0].replace("data:", "").strip().lower()
+        ext_map = {"image/jpeg": ".jpg", "image/jpg": ".jpg", "image/webp": ".webp", "image/gif": ".gif"}
+        ext = ext_map.get(mime, ".png")
+        raw = base64.b64decode(b64)
+        uploads = _Path.home() / ".agentplatform" / "uploads"
+        uploads.mkdir(parents=True, exist_ok=True)
+        target = uploads / f"{uuid.uuid4().hex}{ext}"
+        target.write_bytes(raw)
+        from agentplatform.api.files import sign_file_path
+        from agentplatform.config import settings as _settings
+
+        signed = sign_file_path(str(target))
+        if _settings.public_api_base:
+            signed = _settings.public_api_base.rstrip("/") + signed
+        return signed
+    except Exception:  # noqa: BLE001
+        return url
+
+
+async def _collect_recent_user_images(db, session_id) -> list[str]:
+    """回溯会话历史中用户最近上传的图片 URL(供多轮 tool:image_edit 复用)。"""
+    from agentplatform.core.message.service import list_messages
+
+    try:
+        msgs = await list_messages(db, session_id)
+    except Exception:  # noqa: BLE001
+        return []
+    found: list[str] = []
+    for m in reversed(msgs):
+        if getattr(m, "role", None) is None or m.role.value != "user":
+            continue
+        for b in m.blocks or []:
+            if isinstance(b, dict) and b.get("type") == "image":
+                u = (b.get("data") or {}).get("url")
+                if isinstance(u, str) and u and u not in found:
+                    found.append(u)
+        if found:
+            break
+    return list(reversed(found))
 
 
 def _inline_image(url: str) -> str:

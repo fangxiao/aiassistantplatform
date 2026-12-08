@@ -250,6 +250,18 @@ class Settings(BaseSettings):
     # 高德 LBS 公共工具包(tool:geo_*,反哺清单 P1-1)
     amap_key: str = ""
 
+    # 图生图 / 图像编辑工具(tool:image_edit,主备通道 + 熔断保护)
+    image_edit_base_url: str = ""  # 空则回落 image_gen_base_url / openai_base_url
+    image_edit_api_key: str = ""  # 空则回落 image_gen_api_key / openai_api_key
+    image_edit_model: str = ""
+    image_edit_protocol: str = "openai_edits"  # openai_edits | json_generations
+    fallback_image_edit_base_url: str = ""
+    fallback_image_edit_api_key: str = ""
+    fallback_image_edit_model: str = ""
+    fallback_image_edit_protocol: str = "openai_edits"
+    image_edit_cb_threshold: int = 3
+    image_edit_cb_cooldown_s: int = 60
+
 
 settings = Settings()
 

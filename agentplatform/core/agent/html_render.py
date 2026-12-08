@@ -41,6 +41,18 @@ RESOURCE: dict = {
                     "items": {"type": "string", "enum": ["pdf", "png", "pptx"]},
                 },
                 "scale": {"type": "integer", "description": "PNG 渲染倍率 1-4,默认 2"},
+                "width": {
+                    "type": "integer",
+                    "description": "自定义视口宽度(px,320-2560,默认 1280;移动端竖屏海报可传 750)",
+                },
+                "height": {
+                    "type": "integer",
+                    "description": "自定义视口高度(px,320-4096,默认 720;移动端竖屏海报可传 1334)",
+                },
+                "full_page": {
+                    "type": "boolean",
+                    "description": "是否截取完整滚动长图,默认 true",
+                },
             },
             "required": ["html"],
         },
@@ -71,7 +83,18 @@ async def run(args: dict) -> str:
 
     base = (settings.render_service_url or "http://render:8001").rstrip("/")
     formats = args.get("formats") or ["pdf"]
-    payload = {"html": html, "formats": formats, "scale": int(args.get("scale") or 2)}
+    has_custom_viewport = args.get("width") is not None or args.get("height") is not None
+    width = max(320, min(int(args.get("width") or 1280), 2560))
+    height = max(320, min(int(args.get("height") or 720), 4096))
+    full_page = True if args.get("full_page") is None else bool(args.get("full_page"))
+    payload = {
+        "html": html,
+        "formats": formats,
+        "scale": int(args.get("scale") or 2),
+        "width": width,
+        "height": height,
+        "full_page": full_page,
+    }
     try:
         async with httpx.AsyncClient(timeout=180) as client:
             resp = await client.post(f"{base}/render", json=payload)
@@ -85,8 +108,9 @@ async def run(args: dict) -> str:
     files = data.get("files") or {}
     out: dict = {"ok": True, "pages": data.get("pages", 0)}
     # 契约提示(20260929 sharestudy 反馈):输入缺少 .slide/@page 分页标记时,
-    # 渲染服务按单页处理——此处显式告知模型,防止把"只渲染出 1 页"当成符合多页契约
-    if out["pages"] <= 1 and ".slide" not in html and "@page" not in html:
+    # 渲染服务按单页处理——此处显式告知模型,防止把"只渲染出 1 页"当成符合多页契约;
+    # 若调用方显式指定了自定义 width/height(竖屏海报/长图模式),不触发多页 deck warning
+    if not has_custom_viewport and out["pages"] <= 1 and ".slide" not in html and "@page" not in html:
         out["warning"] = (
             "输入 HTML 未包含 .slide 或 @page 分页标记,本次按单页渲染;"
             "若任务要求多页 deck,请按契约补齐分页标记后重新渲染"

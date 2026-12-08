@@ -29,6 +29,8 @@ from agentplatform.core.agent.html_render import HTML_RENDER_TOOL_ID
 from agentplatform.core.agent.html_render import run as html_render_run
 from agentplatform.core.agent.http_action import HTTP_ACTION_TOOL_ID
 from agentplatform.core.agent.http_action import run as http_action_run
+from agentplatform.core.agent.image_edit import IMAGE_EDIT_TOOL_ID
+from agentplatform.core.agent.image_edit import run as image_edit_run
 from agentplatform.core.agent.image_gen import IMAGE_GEN_TOOL_ID
 from agentplatform.core.agent.image_gen import run as image_gen_run
 from agentplatform.config import settings
@@ -657,6 +659,9 @@ async def stream_agent(
             if resource.id == IMAGE_GEN_TOOL_ID:
                 # 文生图:无 DB 依赖,产物落盘 uploads 经 files 通道回 URL(M18)
                 return await image_gen_run(args)
+            if resource.id == IMAGE_EDIT_TOOL_ID:
+                # 图生图/图像编辑:透传会话图片列表,支持 source_image_ref="latest_user_image"
+                return await image_edit_run(args, session_images=images)
             if resource.id == HTML_RENDER_TOOL_ID:
                 # HTML 渲染:sidecar 承载,产物签名 URL(T18.17)
                 return await html_render_run(args)

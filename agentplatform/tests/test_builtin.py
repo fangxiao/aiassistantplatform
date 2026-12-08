@@ -16,7 +16,7 @@ from agentplatform.core.registry.service import resolve, seed_builtin
 
 class TestResourceMetadata:
     def test_all_builtins_well_formed(self) -> None:
-        assert len(ALL) == 25  # +P1 geo_nearby/geo_smart_search  # +041 decide  # +M49 acp_run/mcp_call  # M44 doc_view + M48 team_dispatch/file_doc
+        assert len(ALL) == 26  # +P0 image_edit  # +P1 geo_nearby/geo_smart_search  # +041 decide  # +M49 acp_run/mcp_call  # M44 doc_view + M48 team_dispatch/file_doc
         for res in ALL:
             assert res["id"].startswith(("tool:", "skill:"))
             assert res["kind"] in {"tool", "skill"}

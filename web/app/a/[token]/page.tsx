@@ -335,6 +335,11 @@ export default function AssistantAccessPage({ params }: { params: { token: strin
   };
 
   const handleInteract = async (action: string, value: unknown, args?: Record<string, unknown>) => {
+    if (action === "plugin.send_message") {
+      const text = String(value ?? "").trim();
+      if (text) void send(text);
+      return;
+    }
     const sid = currentSessionId;
     if (!sid) return;
     try {

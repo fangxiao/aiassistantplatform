@@ -8,12 +8,22 @@ import { loadRendererModule } from "../../lib/pluginUi";
 import { ContentBlock } from "../../lib/types";
 import { FallbackRenderer } from "./FallbackRenderer";
 
-interface PluginRendererProps {
-  block: ContentBlock;
+export interface PluginHostApi {
+  /** 触发平台既有 interact_events 回传链路 */
+  interact: (action: string, payload?: Record<string, unknown>) => void;
+  /** 在当前会话发送一条用户消息触发下一轮执行 */
+  sendMessage: (text: string) => void;
 }
 
-export function PluginRenderer({ block }: PluginRendererProps) {
+interface PluginRendererProps {
+  block: ContentBlock;
+  onInteract?: (action: string, value: any, args?: Record<string, any>) => void;
+}
+
+export function PluginRenderer({ block, onInteract }: PluginRendererProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
+  const onInteractRef = useRef(onInteract);
+  onInteractRef.current = onInteract;
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
@@ -30,7 +40,16 @@ export function PluginRenderer({ block }: PluginRendererProps) {
       }
       if (dead || !hostRef.current) return;
       try {
-        const r = mount(hostRef.current, block.data ?? {});
+        const api: PluginHostApi = {
+          interact: (action: string, payload?: Record<string, unknown>) => {
+            onInteractRef.current?.(action, payload ?? {}, payload);
+          },
+          sendMessage: (text: string) => {
+            const trimmed = String(text ?? "").trim();
+            if (trimmed) onInteractRef.current?.("plugin.send_message", trimmed);
+          },
+        };
+        const r = mount(hostRef.current, block.data ?? {}, api);
         if (typeof r === "function") unmount = r;
       } catch {
         if (!dead) setFailed(true);
