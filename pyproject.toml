@@ -35,6 +35,8 @@ dependencies = [
     "python-pptx>=1.0",
     "mcp>=1.9",
     "rapidocr-onnxruntime>=1.4.4",
+    # 统一语音服务层(反哺清单 P0-1):免费方言与特色音色 TTS 兜底
+    "edge-tts>=7.0",
 ]
 
 [project.scripts]
