@@ -3,7 +3,7 @@
 
 "use client";
 
-import { useEffect, useState } from "react";
+import { Suspense, useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { cliCreateCode, getToken, me, type AuthUser } from "../../../lib/api/auth";
 import { ApiError } from "../../../lib/api/client";
@@ -11,6 +11,14 @@ import { ApiError } from "../../../lib/api/client";
 type Phase = "loading" | "confirm" | "need-developer" | "done-redirect" | "done-manual" | "error";
 
 export default function CliAuthPage() {
+  return (
+    <Suspense fallback={<div className="p-8 text-center text-sm text-slate-500">加载中…</div>}>
+      <CliAuthContent />
+    </Suspense>
+  );
+}
+
+function CliAuthContent() {
   const router = useRouter();
   const params = useSearchParams();
   const state = params.get("state") ?? "";
