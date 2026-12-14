@@ -153,7 +153,15 @@ async def get_raw_file(
     target = _resolve_file_path(path)
     mime_type, _ = mimetypes.guess_type(target.name)
     if not mime_type:
-        mime_type = "text/html; charset=utf-8" if target.suffix.lower() == ".html" else "application/octet-stream"
+        _extra_mimes = {
+            ".html": "text/html; charset=utf-8",
+            ".webm": "audio/webm",
+            ".m4a": "audio/mp4",
+            ".ogg": "audio/ogg",
+            ".opus": "audio/opus",
+            ".flac": "audio/flac",
+        }
+        mime_type = _extra_mimes.get(target.suffix.lower(), "application/octet-stream")
 
     return FileResponse(
         target,
@@ -232,20 +240,44 @@ async def sign_file_url(
     return {"url": signed}
 
 
+_AUDIO_MIME_TO_EXT: dict[str, str] = {
+    "audio/webm": ".webm",
+    "video/webm": ".webm",
+    "audio/mp4": ".m4a",
+    "audio/x-m4a": ".m4a",
+    "audio/m4a": ".m4a",
+    "audio/mpeg": ".mp3",
+    "audio/mp3": ".mp3",
+    "audio/wav": ".wav",
+    "audio/x-wav": ".wav",
+    "audio/wave": ".wav",
+    "audio/ogg": ".ogg",
+    "audio/flac": ".flac",
+    "audio/aac": ".aac",
+}
+
+_ALLOWED_AUDIO_EXTS = (".webm", ".mp4", ".m4a", ".mp3", ".mpeg", ".wav", ".ogg", ".flac", ".aac")
+_MAX_UPLOAD_BYTES = 10 * 1024 * 1024
+
+
 @router.post("/upload")
 async def upload_image(
     file: UploadFile,
     db: _AsyncSession = Depends(get_session),
     user: User = Depends(get_current_user),
 ) -> dict:
-    """打磨④:对话图片上传——对象存储化(dataURL 不再直存消息表)。
+    """对话附件上传(图片/音频/文档)——对象存储化(dataURL 不再直存消息表)。
 
     存 ~/.agentplatform/uploads/,返回白名单内可预览的 /api/files/raw URL。
     """
-    # 打磨⑥:单文档即问——除图片外允许 pdf/md/txt/docx/xlsx(对话级临时解析,不入知识库)
-    allowed = file.content_type and (
-        file.content_type.startswith("image/")
-        or file.content_type
+    raw_ct = (file.content_type or "").split(";", 1)[0].strip().lower()
+    fname_lower = (file.filename or "").lower()
+    # 允许图片、常见音频(webm/mp4/mpeg/wav/ogg 等)及单文档即问(pdf/md/txt/docx/xlsx/pptx)
+    allowed = (
+        raw_ct.startswith("image/")
+        or raw_ct.startswith("audio/")
+        or raw_ct == "video/webm"
+        or raw_ct
         in (
             "application/pdf",
             "text/markdown",
@@ -253,18 +285,18 @@ async def upload_image(
             "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
             "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         )
-        or (file.filename or "").lower().endswith(
-            (".pdf", ".md", ".markdown", ".txt", ".docx", ".xlsx", ".pptx")
+        or fname_lower.endswith(
+            (".pdf", ".md", ".markdown", ".txt", ".docx", ".xlsx", ".pptx", *_ALLOWED_AUDIO_EXTS)
         )
     )
     if not allowed:
         raise HTTPException(
             status_code=422,
-            detail={"code": "validation_error", "message": "仅支持图片或 PDF/Word/Excel/Markdown/文本"},
+            detail={"code": "validation_error", "message": "仅支持图片、音频或 PDF/Word/Excel/Markdown/文本"},
         )
     data = await file.read()
-    if len(data) > 5 * 1024 * 1024:
-        raise HTTPException(status_code=422, detail={"code": "validation_error", "message": "文件不能超过 5MB"})
+    if len(data) > _MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=422, detail={"code": "validation_error", "message": "文件不能超过 10MB"})
 
     import uuid as _uuid
 
@@ -272,7 +304,7 @@ async def upload_image(
 
     uploads = Path.home() / ".agentplatform" / "uploads"
     uploads.mkdir(parents=True, exist_ok=True)
-    suffix = Path(file.filename or "img.png").suffix.lower() or ".png"
+    suffix = Path(file.filename or "").suffix.lower() or _AUDIO_MIME_TO_EXT.get(raw_ct) or ".png"
     target = uploads / f"{_uuid.uuid4().hex}{suffix}"
     target.write_bytes(data)
 

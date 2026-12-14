@@ -236,6 +236,7 @@ async def run_agent(
     # 20261016:LLM 载荷专用图片(base64 内联形态);与 images(URL,供工具 ctx)
     # 分离——错题带图存 URL,视觉载荷传 data URL,两者形态不同必须分流
     inline_images: list[str] | None = None,
+    inline_audios: list[dict] | None = None,
 ) -> AgentResult:
     """聚合版调度循环(非流式,兼容旧调用)。"""
     text_parts: list[str] = []
@@ -267,6 +268,7 @@ async def run_agent(
         allow_reasoning_fallback=allow_reasoning_fallback,
         images=images,
         inline_images=inline_images,
+        inline_audios=inline_audios,
     ):
         if ev.type == "delta" and ev.text:
             round_buf.append(ev.text)
@@ -381,6 +383,7 @@ async def stream_agent(
     memories: list[str] | None = None,
     images: list[str] | None = None,
     inline_images: list[str] | None = None,
+    inline_audios: list[dict] | None = None,
     display_name: str | None = None,
     chat_session_id: str | None = None,
     system_prompt: str | None = None,
@@ -441,6 +444,7 @@ async def stream_agent(
     messages = build_messages(
         system, history, user_message,
         images=inline_images if inline_images is not None else images,
+        audios=inline_audios,
     )
 
     import asyncio

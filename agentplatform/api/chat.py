@@ -693,6 +693,25 @@ async def send_message(
                 status_code=422,
                 detail={"code": "validation_error", "message": "单张图片不能超过 5MB"},
             )
+    for aud in payload.audios:
+        if _is_server_file_url(aud):
+            continue
+        if not aud.startswith("data:audio/"):
+            raise HTTPException(
+                status_code=422,
+                detail={"code": "validation_error", "message": "仅支持音频(data:audio/* 或服务端音频 URL)"},
+            )
+        try:
+            size = len(binascii.a2b_base64(aud.split(",", 1)[1]))
+        except (binascii.Error, IndexError, ValueError) as exc:
+            raise HTTPException(
+                status_code=422, detail={"code": "validation_error", "message": "音频编码无效"}
+            ) from exc
+        if size > 10 * 1024 * 1024:
+            raise HTTPException(
+                status_code=422,
+                detail={"code": "validation_error", "message": "单段音频不能超过 10MB"},
+            )
 
     # M51-1/Octop steer:会话单飞锁——生成期间新消息在此排队等待,
     # 前一流结束(含取消/异常)自动放行本请求续答,而非并发写同会话
@@ -706,7 +725,12 @@ async def send_message(
         # 「已接单」,消除用户误判死机;前端忽略未知事件也无副作用
         yield sse("status", {"stage": "received", "text": "已连接,正在思考…"})
         agent_events = agent_stream_for_session(
-            session, sid, payload.content, images=payload.images, docs=payload.docs
+            session,
+            sid,
+            payload.content,
+            images=payload.images,
+            docs=payload.docs,
+            audios=payload.audios,
         )
         try:
             async for chunk in _with_sse_heartbeat_agen(
@@ -792,21 +816,24 @@ async def regenerate_last(
                 await session.delete(last_asst)  # 撤回最后助手回复
                 await session.flush()
 
-            # 取最后 user 消息的文本与图片(blocks 内 image url)
+            # 取最后 user 消息的文本、图片与音频
             content = ""
             images: list[str] = []
+            audios: list[str] = []
             for b in last_user.blocks or []:
                 if b.get("type") == "markdown":
                     content = (b.get("data") or {}).get("text", "")
                 elif b.get("type") == "image":
                     images.append((b.get("data") or {}).get("url", ""))
+                elif b.get("type") == "file" and str((b.get("data") or {}).get("mime") or "").lower().startswith("audio/"):
+                    audios.append((b.get("data") or {}).get("url", ""))
 
             usage_total: int | None = None
             # 20261014 工单:同主聊天路径——工具轮过渡语不进最终落库正文
             round_start = 0
             round_tool_seen = False
             async for ev in agent_stream_for_session(
-                session, sid, content, images=images or None, save_input=False
+                session, sid, content, images=images or None, audios=audios or None, save_input=False
             ):
                 if ev.type == "reasoning" and ev.text:
                     yield sse("reasoning", {"text": ev.text})

@@ -122,11 +122,14 @@ def build_messages(
     history: list[dict] | None,
     user_message: str,
     images: list[str] | None = None,
+    audios: list[dict] | None = None,
 ) -> list[dict]:
     """组装 [system, ...history, user]; 自动剔除内容为空的历史项。
 
     images(设计 012):data:image/* dataURL——最新 user 消息转为 OpenAI 兼容
-    多部分 content(text + image_url);仅首轮携带,tool 回填轮次不含图。
+    多部分 content(text + image_url);
+    audios:[{"data": base64, "format": "wav"|"mp3"|...}]——转为 OpenAI 兼容
+    input_audio part;仅首轮携带,tool 回填轮次不含媒体。
     """
     messages: list[dict] = []
     if system_prompt:
@@ -136,9 +139,22 @@ def build_messages(
         if content:
             messages.append({"role": h.get("role", "user"), "content": content})
     text = (user_message or "").strip()
-    if images:
-        parts: list[dict] = [{"type": "text", "text": text or "请看这些图片"}]
-        parts += [{"type": "image_url", "image_url": {"url": img}} for img in images]
+    if images or audios:
+        if text:
+            default_text = text
+        elif images and audios:
+            default_text = "请看这些图片并听这些音频"
+        elif images:
+            default_text = "请看这些图片"
+        else:
+            default_text = "请听这段音频"
+        parts: list[dict] = [{"type": "text", "text": default_text}]
+        parts += [{"type": "image_url", "image_url": {"url": img}} for img in (images or [])]
+        parts += [
+            {"type": "input_audio", "input_audio": {"data": aud["data"], "format": aud["format"]}}
+            for aud in (audios or [])
+            if isinstance(aud, dict) and aud.get("data") and aud.get("format")
+        ]
         messages.append({"role": "user", "content": parts})
     elif text:
         messages.append({"role": "user", "content": text})

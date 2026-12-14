@@ -102,6 +102,7 @@ async def agent_stream_for_session(
     save_input: bool = True,
     docs: list[str] | None = None,
     prior_history: list[dict] | None = None,
+    audios: list[str] | None = None,
 ) -> AsyncIterator[AgentEvent]:
     """为一次发消息构建 agent 流(供 API SSE 消费)。
 
@@ -118,9 +119,15 @@ async def agent_stream_for_session(
     # P0-2: 将用户上传的 data:image/* 同步落盘至 uploads 并转为签名 URL,
     # 便于后续 tool:image_edit 直接读取原图而无需 LLM 复述 base64
     persisted_images = [_persist_data_url_image(u) for u in (images or [])]
+    persisted_audios = [_persist_data_url_audio(u) for u in (audios or [])]
     if save_input:
         await save_user_message(
-            session, session_id, user_message, images=persisted_images or images, docs=docs
+            session,
+            session_id,
+            user_message,
+            images=persisted_images or images,
+            docs=docs,
+            audios=persisted_audios or audios,
         )
 
     plugin = await get_plugin(session, sess.plugin_id) if sess.plugin_id else None
@@ -138,8 +145,8 @@ async def agent_stream_for_session(
         else _ac_settings.agent_auto_continue_max_rounds,
         _ac_settings.agent_auto_continue_rounds_cap,
     )
-    # 多模态路由(设计 012):含图消息切换到多模态模型——不支持视觉的模型传图直接报错
-    if images:
+    # 多模态路由(设计 012):含图/含音频消息切换到多模态模型——不支持多模态的模型传媒体直接报错
+    if images or audios:
         from agentplatform.config import settings as _settings
 
         if _settings.multimodal_model:
@@ -267,8 +274,9 @@ async def agent_stream_for_session(
         effective_message = f"{effective_message}\n\n[已上传图片: {refs}]"
     # 会话级图片上下文:当轮优先,无当轮图时回溯历史用户图片供 tool:image_edit latest_user_image 使用
     session_images = persisted_images or await _collect_recent_user_images(session, session_id)
-    # LLM 载荷内联图片(网关零外拉);ctx/落库仍用签名 URL
+    # LLM 载荷内联图片/音频(网关零外拉);ctx/落库仍用签名 URL
     llm_images = [_inline_image(u) for u in persisted_images]
+    llm_audios = [a for u in persisted_audios if (a := _inline_audio(u)) is not None]
     async for ev in stream_agent(
         session,
         client,
@@ -291,6 +299,7 @@ async def agent_stream_for_session(
         memories=memories,
         images=session_images or None,
         inline_images=llm_images,
+        inline_audios=llm_audios or None,
         chat_session_id=str(session_id),
     ):
         yield ev
@@ -311,7 +320,10 @@ def _collect_session_doc_urls(messages, current_docs: list[str] | None) -> list[
             continue
         for b in m.blocks or []:
             if isinstance(b, dict) and b.get("type") == "file":
-                u = (b.get("data") or {}).get("url")
+                data = b.get("data") or {}
+                if str(data.get("mime") or "").lower().startswith("audio/"):
+                    continue
+                u = data.get("url")
                 if isinstance(u, str) and u and u not in urls:
                     urls.append(u)
     return urls
@@ -470,6 +482,106 @@ async def _collect_recent_user_images(db, session_id) -> list[str]:
         if found:
             break
     return list(reversed(found))
+
+
+def _persist_data_url_audio(url: str) -> str:
+    """将用户上传的 data:audio/* 落盘至 ~/.agentplatform/uploads/ 并返回签名 URL。
+
+    已是服务端 URL 或解码失败时原样返回(不阻塞对话)。
+    """
+    import base64
+    from pathlib import Path as _Path
+
+    if not isinstance(url, str) or not url.startswith("data:audio/"):
+        return url
+    try:
+        header, b64 = url.split(",", 1)
+        mime = header.split(";")[0].replace("data:", "").strip().lower()
+        ext_map = {
+            "audio/webm": ".webm",
+            "audio/mp4": ".m4a",
+            "audio/x-m4a": ".m4a",
+            "audio/m4a": ".m4a",
+            "audio/mpeg": ".mp3",
+            "audio/mp3": ".mp3",
+            "audio/wav": ".wav",
+            "audio/x-wav": ".wav",
+            "audio/wave": ".wav",
+            "audio/ogg": ".ogg",
+            "audio/flac": ".flac",
+            "audio/aac": ".aac",
+        }
+        ext = ext_map.get(mime, ".webm")
+        raw = base64.b64decode(b64)
+        uploads = _Path.home() / ".agentplatform" / "uploads"
+        uploads.mkdir(parents=True, exist_ok=True)
+        target = uploads / f"{uuid.uuid4().hex}{ext}"
+        target.write_bytes(raw)
+        from agentplatform.api.files import sign_file_path
+        from agentplatform.config import settings as _settings
+
+        signed = sign_file_path(str(target))
+        if _settings.public_api_base:
+            signed = _settings.public_api_base.rstrip("/") + signed
+        return signed
+    except Exception:  # noqa: BLE001
+        return url
+
+
+def _inline_audio(url: str) -> dict[str, str] | None:
+    """服务端音频文件或 data:audio/* → OpenAI 兼容 input_audio {data, format}。
+
+    优先转为 16kHz 单声道 WAV(mp3/wav 原样直出),最大程度兼容各类多模态大模型网关;
+    ffmpeg 不可用时优雅降级为原始字节与格式,不阻塞对话。
+    """
+    import base64
+    from pathlib import Path as _Path
+    from urllib.parse import parse_qs, urlparse
+
+    from agentplatform.core.voice.service import convert_to_wav_sync
+
+    try:
+        raw: bytes | None = None
+        suffix = ".webm"
+        if isinstance(url, str) and url.startswith("data:audio/"):
+            header, b64 = url.split(",", 1)
+            mime = header.split(";")[0].replace("data:", "").strip().lower()
+            mime_to_ext = {
+                "audio/wav": ".wav",
+                "audio/x-wav": ".wav",
+                "audio/wave": ".wav",
+                "audio/mpeg": ".mp3",
+                "audio/mp3": ".mp3",
+                "audio/mp4": ".m4a",
+                "audio/x-m4a": ".m4a",
+                "audio/m4a": ".m4a",
+                "audio/ogg": ".ogg",
+                "audio/flac": ".flac",
+                "audio/webm": ".webm",
+            }
+            suffix = mime_to_ext.get(mime, ".webm")
+            raw = base64.b64decode(b64)
+        elif isinstance(url, str):
+            parsed = urlparse(url)
+            if not parsed.path.startswith("/api/files/raw"):
+                return None
+            local = _Path(parse_qs(parsed.query).get("path", [""])[0])
+            if not local.exists() or not local.is_file():
+                return None
+            suffix = local.suffix.lower() or ".webm"
+            raw = local.read_bytes()
+        if not raw:
+            return None
+        if suffix in (".mp3", ".mpeg"):
+            return {"data": base64.b64encode(raw).decode(), "format": "mp3"}
+        if suffix == ".wav":
+            return {"data": base64.b64encode(raw).decode(), "format": "wav"}
+        wav_bytes = convert_to_wav_sync(raw, suffix)
+        if wav_bytes:
+            return {"data": base64.b64encode(wav_bytes).decode(), "format": "wav"}
+        return {"data": base64.b64encode(raw).decode(), "format": suffix.lstrip(".") or "webm"}
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def _inline_image(url: str) -> str:

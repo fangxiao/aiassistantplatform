@@ -39,19 +39,50 @@ def message_text(m: Message) -> str:
     return ""
 
 
+def _audio_block_meta(url: str) -> tuple[str, str]:
+    """从音频 URL 或 data:audio/* 提取文件名与 MIME 类型。"""
+    from urllib.parse import parse_qs, urlparse
+
+    ext_to_mime = {
+        ".webm": "audio/webm",
+        ".mp4": "audio/mp4",
+        ".m4a": "audio/mp4",
+        ".mp3": "audio/mpeg",
+        ".mpeg": "audio/mpeg",
+        ".wav": "audio/wav",
+        ".ogg": "audio/ogg",
+        ".flac": "audio/flac",
+        ".aac": "audio/aac",
+    }
+    if url.startswith("data:audio/"):
+        mime = url.split(",", 1)[0].split(";")[0].replace("data:", "").strip().lower() or "audio/webm"
+        ext = next((k for k, v in ext_to_mime.items() if v == mime), ".webm")
+        return f"audio{ext}", mime
+    parsed = urlparse(url)
+    raw_path = parse_qs(parsed.query).get("path", [""])[0]
+    name = (raw_path.rsplit("/", 1)[-1] if raw_path else url.rsplit("/", 1)[-1].split("?")[0]) or "audio.webm"
+    lower = name.lower()
+    mime = next((v for k, v in ext_to_mime.items() if lower.endswith(k)), "audio/webm")
+    return name, mime
+
+
 async def save_user_message(
     session: AsyncSession,
     session_id: uuid.UUID,
     content: str,
     images: list[str] | None = None,
     docs: list[str] | None = None,
+    audios: list[str] | None = None,
 ) -> Message:
-    """用户消息落库;images(data:image dataURL)与 docs(服务端文档 URL)。"""
+    """用户消息落库;images(图片)、audios(音频)与 docs(服务端文档 URL)。"""
     blocks: list[dict] = []
     if content:
         blocks.append({"type": "markdown", "data": {"text": content}})
     for url in images or []:
         blocks.append({"type": "image", "data": {"url": url}})
+    for url in audios or []:
+        name, mime = _audio_block_meta(url)
+        blocks.append({"type": "file", "data": {"name": name, "url": url, "mime": mime}})
     for url in docs or []:
         name = url.rsplit("/", 1)[-1].split("?")[0] or "document"
         blocks.append({"type": "file", "data": {"name": name, "url": url, "mime": "application/octet-stream"}})
