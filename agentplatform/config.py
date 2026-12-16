@@ -87,6 +87,9 @@ class Settings(BaseSettings):
     scheduler_enabled: bool = True
     available_models: str = '["auto"]'
     multimodal_model: str = "auto"
+    # 轻量直通接口(/api/llm/complete)档位模型:为空时回退 default_model
+    llm_fast_model: str = ""
+    llm_strong_model: str = ""
 
     # 可选备用容灾 LLM 端点 (由 .env 决定是否启用)
     fallback_openai_base_url: str = ""

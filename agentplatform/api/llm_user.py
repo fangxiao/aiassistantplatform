@@ -274,3 +274,202 @@ async def rediscover(
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     await session.commit()
     return result
+
+
+# ── 轻量大模型直通接口(无会话、不走 Agent Loop、不落消息表) ─────────────
+
+import binascii
+import json
+import logging
+import re
+import time
+from typing import Any, Literal
+from urllib.parse import urlparse
+
+_complete_logger = logging.getLogger(__name__)
+
+
+class LlmCompleteRequest(BaseModel):
+    system: str | None = None
+    prompt: str = ""
+    images: list[str] = Field(default_factory=list, max_length=4)
+    audios: list[str] = Field(default_factory=list, max_length=2)
+    response_format: Literal["text", "json_object"] = "text"
+    temperature: float | None = Field(default=None, ge=0.0, le=2.0)
+    max_tokens: int | None = Field(default=None, ge=1, le=32768)
+    model_tier: Literal["fast", "default", "strong"] = "default"
+
+
+class LlmCompleteResponse(BaseModel):
+    content: str
+    parsed_json: Any | None = None
+    model: str
+    usage: dict[str, int]
+    latency_ms: int
+
+
+def _is_server_file_url(u: str) -> bool:
+    try:
+        return urlparse(u).path.startswith("/api/files/raw")
+    except ValueError:
+        return False
+
+
+def _validate_complete_media(payload: LlmCompleteRequest) -> None:
+    if not (payload.prompt or "").strip() and not payload.images and not payload.audios:
+        raise HTTPException(
+            status_code=422,
+            detail={"code": "validation_error", "message": "prompt、images、audios 不能同时为空"},
+        )
+    for img in payload.images:
+        if _is_server_file_url(img):
+            continue
+        if not img.startswith("data:image/"):
+            raise HTTPException(
+                status_code=422,
+                detail={"code": "validation_error", "message": "仅支持图片(data:image/* 或服务端图片 URL)"},
+            )
+        try:
+            size = len(binascii.a2b_base64(img.split(",", 1)[1]))
+        except (binascii.Error, IndexError, ValueError) as exc:
+            raise HTTPException(
+                status_code=422, detail={"code": "validation_error", "message": "图片编码无效"}
+            ) from exc
+        if size > 5 * 1024 * 1024:
+            raise HTTPException(
+                status_code=422, detail={"code": "validation_error", "message": "单张图片不能超过 5MB"}
+            )
+    for aud in payload.audios:
+        if _is_server_file_url(aud):
+            continue
+        if not aud.startswith("data:audio/"):
+            raise HTTPException(
+                status_code=422,
+                detail={"code": "validation_error", "message": "仅支持音频(data:audio/* 或服务端音频 URL)"},
+            )
+        try:
+            size = len(binascii.a2b_base64(aud.split(",", 1)[1]))
+        except (binascii.Error, IndexError, ValueError) as exc:
+            raise HTTPException(
+                status_code=422, detail={"code": "validation_error", "message": "音频编码无效"}
+            ) from exc
+        if size > 10 * 1024 * 1024:
+            raise HTTPException(
+                status_code=422, detail={"code": "validation_error", "message": "单段音频不能超过 10MB"}
+            )
+
+
+def _resolve_tier_model(tier: str, *, has_media: bool) -> str | None:
+    """多模态优先切 multimodal_model;否则按 fast/default/strong 档位路由。"""
+    if has_media and settings.multimodal_model:
+        return settings.multimodal_model
+    if tier == "fast":
+        return settings.llm_fast_model or settings.default_model
+    if tier == "strong":
+        return settings.llm_strong_model or settings.default_model
+    return settings.default_model
+
+
+def _try_parse_json(content: str) -> Any | None:
+    text = (content or "").strip()
+    if not text:
+        return None
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        pass
+    m = re.search(r"```(?:json)?\s*([\s\S]*?)```", text, flags=re.IGNORECASE)
+    if m:
+        try:
+            return json.loads(m.group(1).strip())
+        except json.JSONDecodeError:
+            pass
+    return None
+
+
+def _normalize_usage(usage: dict | None) -> dict[str, int]:
+    if not isinstance(usage, dict):
+        return {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+    pt = int(usage.get("prompt_tokens") or 0)
+    ct = int(usage.get("completion_tokens") or 0)
+    tt = int(usage.get("total_tokens") or (pt + ct))
+    return {"prompt_tokens": pt, "completion_tokens": ct, "total_tokens": tt}
+
+
+@router.post("/complete", response_model=LlmCompleteResponse)
+async def llm_complete(
+    payload: LlmCompleteRequest,
+    session: AsyncSession = Depends(get_session),
+    user: User = Depends(get_current_user),
+) -> LlmCompleteResponse:
+    """无会话、不走 Agent Loop、不落消息表的轻量大模型直通接口。
+
+    复用 Bearer JWT/PAT 鉴权、多模态 16kHz WAV 转码、multimodal_model 路由与端点容灾。
+    """
+    _validate_complete_media(payload)
+
+    from agentplatform.core.agent.messages import build_messages
+    from agentplatform.core.chat.service import (
+        ChatError,
+        _inline_audio,
+        _inline_image,
+        make_llm_client,
+    )
+    from agentplatform.core.llm.client import LLMError
+
+    has_media = bool(payload.images or payload.audios)
+    target_model = _resolve_tier_model(payload.model_tier, has_media=has_media)
+    try:
+        client = await make_llm_client(session, target_model, user_id=str(user.id))
+    except ChatError as exc:
+        raise HTTPException(
+            status_code=503, detail={"code": "llm_unavailable", "message": str(exc)}
+        ) from exc
+    # 解析端点后立即释放事务,避免上游推理期间占住空闲数据库连接
+    await session.commit()
+
+    llm_images = [_inline_image(u) for u in payload.images]
+    llm_audios = [a for u in payload.audios if (a := _inline_audio(u)) is not None]
+    messages = build_messages(
+        payload.system,
+        None,
+        payload.prompt,
+        images=llm_images or None,
+        audios=llm_audios or None,
+    )
+    rf = {"type": "json_object"} if payload.response_format == "json_object" else None
+
+    t0 = time.monotonic()
+    try:
+        res = await client.complete(
+            messages,
+            temperature=payload.temperature,
+            max_tokens=payload.max_tokens,
+            response_format=rf,
+        )
+    except LLMError as exc:
+        raise HTTPException(
+            status_code=502, detail={"code": "llm_error", "message": str(exc)}
+        ) from exc
+    latency_ms = int((time.monotonic() - t0) * 1000)
+
+    usage = _normalize_usage(res.usage)
+    parsed = _try_parse_json(res.content) if payload.response_format == "json_object" else None
+
+    _complete_logger.info(
+        "llm.complete user=%s tier=%s media=%s format=%s model=%s tokens=%s latency_ms=%d",
+        user.id,
+        payload.model_tier,
+        has_media,
+        payload.response_format,
+        res.model,
+        usage["total_tokens"],
+        latency_ms,
+    )
+    return LlmCompleteResponse(
+        content=res.content,
+        parsed_json=parsed,
+        model=res.model,
+        usage=usage,
+        latency_ms=latency_ms,
+    )

@@ -32,8 +32,20 @@ class ToolCall:
 
 
 @dataclass(frozen=True)
+class CompleteResult:
+    """非流式直通补全结果(供 /api/llm/complete 使用)。"""
+
+    content: str
+    model: str
+    usage: dict | None = None
+    finish_reason: str | None = None
 
 
+class LLMError(Exception):
+    """LLM 上游调用失败。"""
+
+
+@dataclass(frozen=True)
 class StreamEvent:
     """流式增量事件。"""
 
@@ -243,6 +255,114 @@ class OpenAIClient:
 
         if last_error:
             yield StreamEvent(type="error", error=f"所有端点均不可用，最后错误: {last_error}")
+
+    async def complete(
+        self,
+        messages: list[dict],
+        *,
+        temperature: float | None = None,
+        max_tokens: int | None = None,
+        response_format: dict | None = None,
+    ) -> CompleteResult:
+        """非流式 chat.completions 直通(无工具、无循环;支持 failover 与 json_object 400 降级)。"""
+        import asyncio as _a
+        import re as _re
+
+        endpoints_to_try = [self.endpoint] + self.fallback_endpoints
+        attempts: list[tuple[object, bool]] = []
+        for ep in endpoints_to_try:
+            attempts.append((ep, False))
+            attempts.append((ep, True))
+
+        last_error: str | None = None
+        for idx, (ep, is_retry) in enumerate(attempts):
+            ep_base_url = ep.base_url.rstrip("/")
+            ep_api_key = get_api_key(ep)
+            ep_model = ep.model
+
+            payload: dict = {
+                "model": ep_model,
+                "messages": messages,
+                "stream": False,
+                "max_tokens": max_tokens or settings.llm_max_tokens,
+            }
+            if temperature is not None:
+                payload["temperature"] = temperature
+            if response_format is not None:
+                payload["response_format"] = response_format
+
+            headers = {"Authorization": f"Bearer {ep_api_key}"}
+            client_timeout = httpx.Timeout(
+                timeout=self.timeout,
+                connect=15.0,
+                read=self.timeout,
+                write=60.0,
+                pool=30.0,
+            )
+            try:
+                async with make_http_client(timeout=client_timeout, transport=self._transport) as c:
+                    resp = await c.post(
+                        f"{ep_base_url}/chat/completions", json=payload, headers=headers
+                    )
+                    # 个别上游不支持 response_format 时返回 400:去掉该字段原地重试一次
+                    if resp.status_code == 400 and "response_format" in payload:
+                        body_400 = resp.text[:300]
+                        if "response_format" in body_400.lower() or "json" in body_400.lower():
+                            fallback_payload = {k: v for k, v in payload.items() if k != "response_format"}
+                            resp = await c.post(
+                                f"{ep_base_url}/chat/completions",
+                                json=fallback_payload,
+                                headers=headers,
+                            )
+
+                if resp.status_code != 200:
+                    body = resp.text[:300]
+                    err_msg = f"HTTP {resp.status_code}: {body}"
+                    if idx < len(attempts) - 1:
+                        last_error = err_msg
+                        if resp.status_code in (429, 502, 503):
+                            await _a.sleep(min(2.0 * (idx + 1), 8.0))
+                        continue
+                    raise LLMError(err_msg)
+
+                data = resp.json()
+                if "error" in data and not data.get("choices"):
+                    err_msg = str(data.get("error"))
+                    if idx < len(attempts) - 1:
+                        last_error = err_msg
+                        continue
+                    raise LLMError(err_msg)
+
+                choices = data.get("choices") or []
+                msg = (choices[0].get("message") or {}) if choices else {}
+                raw_content = msg.get("content") or ""
+                if isinstance(raw_content, list):
+                    raw_content = "".join(
+                        p.get("text", "") for p in raw_content if isinstance(p, dict) and p.get("type") == "text"
+                    )
+                # 剔除推理模型可能混入的 <think>...</think> 思考块
+                cleaned = _re.sub(r"<think>[\s\S]*?</think>", "", str(raw_content)).strip()
+                cleaned = cleaned.replace("<think>", "").replace("</think>", "").strip()
+                finish_reason = choices[0].get("finish_reason") if choices else None
+                return CompleteResult(
+                    content=cleaned,
+                    model=str(data.get("model") or ep_model),
+                    usage=data.get("usage") if isinstance(data.get("usage"), dict) else None,
+                    finish_reason=finish_reason,
+                )
+            except LLMError:
+                raise
+            except Exception as exc:
+                if idx < len(attempts) - 1:
+                    last_error = f"{type(exc).__name__}: {exc}"
+                    if is_retry:
+                        logger.warning(
+                            "LLM complete 重试仍失败 (%s): %s", ep_base_url, type(exc).__name__
+                        )
+                    continue
+                raise LLMError(f"LLM 请求失败 ({ep_base_url}): {type(exc).__name__}: {exc}") from exc
+
+        raise LLMError(f"所有端点均不可用，最后错误: {last_error}")
 
 
 def _merge_tool_call(acc: dict[int, dict], delta: dict) -> None:
