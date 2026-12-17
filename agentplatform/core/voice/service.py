@@ -1,8 +1,8 @@
 """统一语音服务层实现(反哺清单 P0-1)。
 
-- 多级容灾 ASR: 小米 mimo-v2.5-asr (多 Key 轮询 + ffmpeg 16kHz WAV 转码)
-               -> 硅基流动 FunAudioLLM/SenseVoiceSmall
-               -> Groq whisper-large-v3-turbo
+- 多级容灾 ASR (默认极速优先, 可通过 VOICE_ASR_PRIORITY=mimo 切回 MiMo 优先):
+               中文: 硅基流动 FunAudioLLM/SenseVoiceSmall -> Groq whisper-large-v3-turbo -> 小米 mimo-v2.5-asr
+               英文: Groq whisper-large-v3-turbo -> 硅基流动 FunAudioLLM/SenseVoiceSmall -> 小米 mimo-v2.5-asr
 - 多引擎 TTS:   小米 mimo-v2.5-tts (9 款拟人音色 + 多 Key 轮询)
                -> 硅基流动 CosyVoice2
                -> 免费 edge-tts (方言与特色音色兜底)
@@ -28,6 +28,24 @@ from agentplatform.config import settings
 logger = logging.getLogger(__name__)
 
 _MIMO_KEY_IDX = 0
+_HTTP_CLIENTS: dict[str, httpx.AsyncClient] = {}
+
+
+def _get_http_client(proxy_url: str | None = None) -> httpx.AsyncClient:
+    """复用全局连接池，避免每次 ASR / TTS 重复 DNS + TCP + TLS 握手。"""
+    key = proxy_url or ""
+    client = _HTTP_CLIENTS.get(key)
+    if client is None or client.is_closed:
+        kwargs: dict[str, Any] = {
+            "timeout": httpx.Timeout(25.0, connect=6.0),
+            "limits": httpx.Limits(max_connections=40, max_keepalive_connections=20),
+            "trust_env": False,
+        }
+        if proxy_url:
+            kwargs["proxy"] = proxy_url
+        client = httpx.AsyncClient(**kwargs)
+        _HTTP_CLIENTS[key] = client
+    return client
 
 VOICES: list[dict[str, str]] = [
     {"id": "mimo:冰糖", "label": "🌟 甜酷聊天·冰糖", "desc": "小米 MiMo 2.5 语音大模型，自然松弛、中文地名极稳", "sample": "哎你看，前面这边都挺好逛的，吃的特别多！", "lang": "zh", "provider": "mimo"},
@@ -106,6 +124,137 @@ def convert_to_wav_sync(audio_bytes: bytes, suffix: str) -> bytes | None:
     return None
 
 
+async def _try_mimo_asr(
+    audio_bytes: bytes,
+    *,
+    suffix: str,
+    t0: float,
+) -> dict[str, Any] | None:
+    """小米 mimo-v2.5-asr (多 Key 轮询 + ffmpeg 16kHz WAV 转码)。"""
+    mimo_keys = _next_mimo_keys()
+    if not mimo_keys:
+        return None
+    mimo_fmt = "mp3" if suffix.lower() == ".mp3" else "wav"
+    mimo_bytes = (
+        audio_bytes
+        if suffix.lower() in (".mp3", ".wav")
+        else await asyncio.to_thread(convert_to_wav_sync, audio_bytes, suffix)
+    )
+    if not mimo_bytes:
+        return None
+    b64_audio = base64.b64encode(mimo_bytes).decode("ascii")
+    base = settings.voice_mimo_base_url.rstrip("/")
+    client = _get_http_client()
+    for api_key in mimo_keys:
+        try:
+            resp = await client.post(
+                f"{base}/chat/completions",
+                headers={
+                    "Authorization": f"Bearer {api_key}",
+                    "Content-Type": "application/json",
+                    "User-Agent": "Mozilla/5.0",
+                },
+                json={
+                    "model": settings.voice_mimo_asr_model,
+                    "messages": [
+                        {
+                            "role": "user",
+                            "content": [
+                                {
+                                    "type": "input_audio",
+                                    "input_audio": {"data": b64_audio, "format": mimo_fmt},
+                                }
+                            ],
+                        }
+                    ],
+                },
+                timeout=18.0,
+            )
+            if resp.status_code < 400:
+                asr_text = (
+                    resp.json().get("choices", [{}])[0].get("message", {}).get("content") or ""
+                ).strip()
+                if asr_text:
+                    return {
+                        "text": asr_text,
+                        "provider": "mimo",
+                        "latency_ms": int((time.monotonic() - t0) * 1000),
+                    }
+            logger.warning("ASR (mimo) HTTP %s: %s", resp.status_code, resp.text[:160])
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("ASR (mimo) error: %s", exc)
+    return None
+
+
+async def _try_fast_asr_providers(
+    audio_bytes: bytes,
+    *,
+    filename: str,
+    content_type: str,
+    language: str,
+    prompt_text: str,
+    t0: float,
+) -> dict[str, Any] | None:
+    """极速专用 ASR 通道: 硅基流动 SenseVoiceSmall + Groq whisper-large-v3-turbo (直传原始音频，免转码)。"""
+    providers: list[tuple[str, str, str, str, str | None]] = []
+    sf_item = (
+        (
+            "siliconflow",
+            settings.voice_siliconflow_base_url.rstrip("/"),
+            settings.voice_siliconflow_api_key,
+            settings.voice_siliconflow_asr_model,
+            None,
+        )
+        if settings.voice_siliconflow_base_url and settings.voice_siliconflow_api_key
+        else None
+    )
+    groq_item = (
+        (
+            "groq",
+            settings.voice_groq_base_url.rstrip("/"),
+            settings.voice_groq_api_key,
+            settings.voice_groq_asr_model,
+            settings.voice_groq_proxy or None,
+        )
+        if settings.voice_groq_base_url and settings.voice_groq_api_key
+        else None
+    )
+    # Groq whisper-large-v3-turbo 在 LPU 上仅 ~150-300ms 且支持热词 prompt，中英文均优先；
+    # 硅基流动 SenseVoiceSmall 作为第二极速通道。
+    for item in (groq_item, sf_item):
+        if item:
+            providers.append(item)
+
+    for pname, base_url, api_key, model_name, proxy_url in providers:
+        try:
+            client = _get_http_client(proxy_url)
+            form_data: dict[str, str] = {"model": model_name}
+            if pname == "groq":
+                form_data["language"] = language
+                if prompt_text:
+                    form_data["prompt"] = prompt_text
+            resp = await client.post(
+                f"{base_url}/audio/transcriptions",
+                headers={"Authorization": f"Bearer {api_key}", "User-Agent": "Mozilla/5.0"},
+                data=form_data,
+                files={"file": (filename, audio_bytes, content_type)},
+                timeout=12.0,
+            )
+            if resp.status_code < 400:
+                asr_text = (resp.json().get("text") or "").strip()
+                asr_text = re.sub(r"[\U0001F300-\U0001FAFF\u2600-\u27BF]+$", "", asr_text).strip()
+                if asr_text:
+                    return {
+                        "text": asr_text,
+                        "provider": pname,
+                        "latency_ms": int((time.monotonic() - t0) * 1000),
+                    }
+            logger.warning("ASR (%s) HTTP %s: %s", pname, resp.status_code, resp.text[:160])
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("ASR (%s) error: %s", pname, exc)
+    return None
+
+
 async def transcribe_audio(
     audio_bytes: bytes,
     *,
@@ -114,7 +263,7 @@ async def transcribe_audio(
     lang: str = "zh",
     context: str = "",
 ) -> dict[str, Any]:
-    """多级容灾语音转文字: MiMo ASR -> 硅基流动 SenseVoiceSmall -> Groq Whisper。"""
+    """多级容灾语音转文字: 默认 SenseVoiceSmall/Groq 极速直传优先，MiMo 兜底。"""
     if not audio_bytes:
         raise VoiceError("录音文件为空")
 
@@ -123,125 +272,101 @@ async def transcribe_audio(
     language = "en" if (lang or "").lower().startswith("en") else "zh"
     hint = (context or "").strip()
     if language == "zh":
-        prompt_text = f"以下是普通话语音提问，上下文：{hint}。" if hint else "以下是普通话语音提问。"
+        # Whisper-v3-turbo 不能传指令型长句（否则容易吐空串），只传语体+纯热词
+        prompt_text = f"简体中文。{hint}" if hint else "简体中文。"
     else:
-        prompt_text = f"User voice query, context: {hint}." if hint else "User voice query."
+        prompt_text = hint
 
-    # 1. 主通道: 小米 mimo-v2.5-asr (多 Key 轮询)
-    mimo_keys = _next_mimo_keys()
-    if mimo_keys:
-        mimo_fmt = "mp3" if suffix.lower() == ".mp3" else "wav"
-        mimo_bytes = (
-            audio_bytes
-            if suffix.lower() in (".mp3", ".wav")
-            else await asyncio.to_thread(convert_to_wav_sync, audio_bytes, suffix)
+    mimo_first = (settings.voice_asr_priority or "fast").strip().lower() == "mimo"
+
+    if mimo_first:
+        result = await _try_mimo_asr(audio_bytes, suffix=suffix, t0=t0)
+        if result:
+            return result
+        result = await _try_fast_asr_providers(
+            audio_bytes,
+            filename=filename,
+            content_type=content_type,
+            language=language,
+            prompt_text=prompt_text,
+            t0=t0,
         )
-        if mimo_bytes:
-            b64_audio = base64.b64encode(mimo_bytes).decode("ascii")
-            base = settings.voice_mimo_base_url.rstrip("/")
-            for api_key in mimo_keys:
-                try:
-                    async with httpx.AsyncClient(timeout=20.0, trust_env=False) as client:
-                        resp = await client.post(
-                            f"{base}/chat/completions",
-                            headers={
-                                "Authorization": f"Bearer {api_key}",
-                                "Content-Type": "application/json",
-                                "User-Agent": "Mozilla/5.0",
-                            },
-                            json={
-                                "model": settings.voice_mimo_asr_model,
-                                "messages": [
-                                    {
-                                        "role": "user",
-                                        "content": [
-                                            {
-                                                "type": "input_audio",
-                                                "input_audio": {"data": b64_audio, "format": mimo_fmt},
-                                            }
-                                        ],
-                                    }
-                                ],
-                            },
-                        )
-                    if resp.status_code < 400:
-                        asr_text = (
-                            resp.json().get("choices", [{}])[0].get("message", {}).get("content") or ""
-                        ).strip()
-                        if asr_text:
-                            return {
-                                "text": asr_text,
-                                "provider": "mimo",
-                                "latency_ms": int((time.monotonic() - t0) * 1000),
-                            }
-                    logger.warning("ASR (mimo) HTTP %s: %s", resp.status_code, resp.text[:160])
-                except Exception as exc:  # noqa: BLE001
-                    logger.warning("ASR (mimo) error: %s", exc)
-
-    # 2. 二/三级容灾: 硅基流动 SenseVoiceSmall + Groq whisper-large-v3-turbo
-    providers: list[tuple[str, str, str, str, str | None]] = []
-    sf_item = (
-        ("siliconflow", settings.voice_siliconflow_base_url.rstrip("/"), settings.voice_siliconflow_api_key, settings.voice_siliconflow_asr_model, None)
-        if settings.voice_siliconflow_base_url and settings.voice_siliconflow_api_key
-        else None
-    )
-    groq_item = (
-        ("groq", settings.voice_groq_base_url.rstrip("/"), settings.voice_groq_api_key, settings.voice_groq_asr_model, settings.voice_groq_proxy or None)
-        if settings.voice_groq_base_url and settings.voice_groq_api_key
-        else None
-    )
-    if language == "zh":
-        for item in (sf_item, groq_item):
-            if item:
-                providers.append(item)
+        if result:
+            return result
     else:
-        for item in (groq_item, sf_item):
-            if item:
-                providers.append(item)
-
-    for pname, base_url, api_key, model_name, proxy_url in providers:
-        try:
-            async with httpx.AsyncClient(timeout=25.0, proxy=proxy_url, trust_env=False) as client:
-                form_data: dict[str, str] = {"model": model_name}
-                if pname == "groq":
-                    form_data["language"] = language
-                    form_data["prompt"] = prompt_text
-                resp = await client.post(
-                    f"{base_url}/audio/transcriptions",
-                    headers={"Authorization": f"Bearer {api_key}", "User-Agent": "Mozilla/5.0"},
-                    data=form_data,
-                    files={"file": (filename, audio_bytes, content_type)},
-                )
-            if resp.status_code < 400:
-                asr_text = (resp.json().get("text") or "").strip()
-                asr_text = re.sub(r"[\U0001F300-\U0001FAFF\u2600-\u27BF]+$", "", asr_text).strip()
-                return {
-                    "text": asr_text,
-                    "provider": pname,
-                    "latency_ms": int((time.monotonic() - t0) * 1000),
-                }
-            logger.warning("ASR (%s) HTTP %s: %s", pname, resp.status_code, resp.text[:160])
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("ASR (%s) error: %s", pname, exc)
+        result = await _try_fast_asr_providers(
+            audio_bytes,
+            filename=filename,
+            content_type=content_type,
+            language=language,
+            prompt_text=prompt_text,
+            t0=t0,
+        )
+        if result:
+            return result
+        result = await _try_mimo_asr(audio_bytes, suffix=suffix, t0=t0)
+        if result:
+            return result
 
     raise VoiceError("未配置可用的 ASR 通道或所有语音识别通道均不可用")
 
 
-async def synthesize_speech(
-    text: str,
-    *,
-    voice: str | None = None,
-    rate: str = "+7%",
-) -> tuple[bytes, str]:
-    """多引擎文字转语音: MiMo -> CosyVoice2 -> edge-tts 兜底; 返回 (audio_bytes, media_type)。"""
-    cleaned = clean_for_speech(text)
-    if not cleaned:
-        raise VoiceError("待合成文本为空")
-    if len(cleaned) > 1200:
-        cleaned = cleaned[:1200]
+_LANG_DEFAULT_VOICES: dict[str, str] = {
+    "en-gb": "en-GB-SoniaNeural",
+    "en_gb": "en-GB-SoniaNeural",
+    "en-us": "en-US-JennyNeural",
+    "en_us": "en-US-JennyNeural",
+    "en": "en-US-JennyNeural",
+    "zh-cn": "zh-CN-XiaoyiNeural",
+    "zh_cn": "zh-CN-XiaoyiNeural",
+    "zh": "zh-CN-XiaoyiNeural",
+}
 
-    target_voice = (voice or settings.voice_default_tts_voice).strip() or settings.voice_default_tts_voice
 
+def speed_to_rate(speed: float | None, fallback_rate: str = "+7%") -> str:
+    """将浮点倍速(0.5~2.0)转为 edge-tts rate 字符串(如 0.85 -> '-15%', 1.2 -> '+20%')。"""
+    if speed is None:
+        return fallback_rate
+    pct = int(round((float(speed) - 1.0) * 100))
+    pct = max(-50, min(100, pct))
+    return f"+{pct}%" if pct >= 0 else f"{pct}%"
+
+
+def _split_tts_chunks(text: str, max_len: int = 800) -> list[str]:
+    """按中英文句末标点将长文切分为不超过 max_len 的片段,支持文章全文语音听读。"""
+    if len(text) <= max_len:
+        return [text]
+    sentences = [s.strip() for s in re.split(r"(?<=[。！？.!?\n])\s*", text) if s.strip()]
+    chunks: list[str] = []
+    buf = ""
+    for sent in sentences:
+        if len(sent) > max_len:
+            if buf:
+                chunks.append(buf)
+                buf = ""
+            for i in range(0, len(sent), max_len):
+                chunks.append(sent[i : i + max_len])
+            continue
+        if buf and len(buf) + len(sent) + 1 > max_len:
+            chunks.append(buf)
+            buf = sent
+        else:
+            buf = f"{buf} {sent}".strip() if buf else sent
+    if buf:
+        chunks.append(buf)
+    return chunks or [text[:max_len]]
+
+
+def _tts_cache_path(cleaned: str, voice: str, rate: str) -> Path:
+    import hashlib
+
+    cache_dir = Path.home() / ".agentplatform" / "tts_cache"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    digest = hashlib.sha256(f"{cleaned}|{voice}|{rate}".encode("utf-8")).hexdigest()
+    return cache_dir / f"{digest}.mp3"
+
+
+async def _synthesize_single_chunk(cleaned: str, target_voice: str, rate: str) -> tuple[bytes, str]:
     # 1. 小米 MiMo 2.5 TTS (多 Key 轮询 + 故障自动回落)
     if target_voice.startswith("mimo:"):
         mimo_keys = _next_mimo_keys()
@@ -254,25 +379,26 @@ async def synthesize_speech(
                 else "像老朋友并肩散步聊天一样自然松弛，语速适中略轻快，中文地名与专有名词连贯清晰不断字。"
             )
             base = settings.voice_mimo_base_url.rstrip("/")
+            client = _get_http_client()
             for api_key in mimo_keys:
                 try:
-                    async with httpx.AsyncClient(timeout=25.0, trust_env=False) as client:
-                        resp = await client.post(
-                            f"{base}/chat/completions",
-                            headers={
-                                "Authorization": f"Bearer {api_key}",
-                                "Content-Type": "application/json",
-                                "User-Agent": "Mozilla/5.0",
-                            },
-                            json={
-                                "model": settings.voice_mimo_tts_model,
-                                "messages": [
-                                    {"role": "user", "content": style_hint},
-                                    {"role": "assistant", "content": cleaned},
-                                ],
-                                "audio": {"format": "mp3", "voice": mimo_voice},
-                            },
-                        )
+                    resp = await client.post(
+                        f"{base}/chat/completions",
+                        headers={
+                            "Authorization": f"Bearer {api_key}",
+                            "Content-Type": "application/json",
+                            "User-Agent": "Mozilla/5.0",
+                        },
+                        json={
+                            "model": settings.voice_mimo_tts_model,
+                            "messages": [
+                                {"role": "user", "content": style_hint},
+                                {"role": "assistant", "content": cleaned},
+                            ],
+                            "audio": {"format": "mp3", "voice": mimo_voice},
+                        },
+                        timeout=25.0,
+                    )
                     if resp.status_code < 400:
                         aud = resp.json().get("choices", [{}])[0].get("message", {}).get("audio") or {}
                         b64 = aud.get("data") or ""
@@ -292,21 +418,22 @@ async def synthesize_speech(
         try:
             model_id = target_voice.split(":", 1)[0]
             base = settings.voice_siliconflow_base_url.rstrip("/")
-            async with httpx.AsyncClient(timeout=25.0, trust_env=False) as client:
-                resp = await client.post(
-                    f"{base}/audio/speech",
-                    headers={
-                        "Authorization": f"Bearer {settings.voice_siliconflow_api_key}",
-                        "Content-Type": "application/json",
-                        "User-Agent": "Mozilla/5.0",
-                    },
-                    json={
-                        "model": model_id,
-                        "voice": target_voice,
-                        "input": cleaned,
-                        "response_format": "mp3",
-                    },
-                )
+            client = _get_http_client()
+            resp = await client.post(
+                f"{base}/audio/speech",
+                headers={
+                    "Authorization": f"Bearer {settings.voice_siliconflow_api_key}",
+                    "Content-Type": "application/json",
+                    "User-Agent": "Mozilla/5.0",
+                },
+                json={
+                    "model": model_id,
+                    "voice": target_voice,
+                    "input": cleaned,
+                    "response_format": "mp3",
+                },
+                timeout=25.0,
+            )
             if resp.status_code < 400 and resp.content:
                 return resp.content, "audio/mpeg"
             logger.warning("CosyVoice2 TTS HTTP %s: %s", resp.status_code, resp.text[:160])
@@ -334,3 +461,66 @@ async def synthesize_speech(
         raise
     except Exception as exc:  # noqa: BLE001
         raise VoiceError(f"语音合成失败: {exc}") from exc
+
+
+async def synthesize_speech_cached(
+    text: str,
+    *,
+    voice: str | None = None,
+    lang: str | None = None,
+    rate: str = "+7%",
+    speed: float | None = None,
+    use_cache: bool = True,
+) -> tuple[bytes, str, bool, Path]:
+    """带内容哈希缓存、口音映射(en-GB/en-US/zh-CN)与长文分段拼接的统一 TTS。
+
+    返回 (audio_bytes, media_type, cache_hit, cache_path)。
+    """
+    cleaned = clean_for_speech(text)
+    if not cleaned:
+        raise VoiceError("待合成文本为空")
+    if len(cleaned) > 10000:
+        cleaned = cleaned[:10000]
+
+    lang_key = (lang or "").strip().lower()
+    if voice and voice.strip():
+        target_voice = voice.strip()
+    elif lang_key in _LANG_DEFAULT_VOICES:
+        target_voice = _LANG_DEFAULT_VOICES[lang_key]
+    else:
+        target_voice = settings.voice_default_tts_voice
+
+    effective_rate = speed_to_rate(speed, fallback_rate=rate)
+    cache_path = _tts_cache_path(cleaned, target_voice, effective_rate)
+    if use_cache and cache_path.exists() and cache_path.stat().st_size > 0:
+        return cache_path.read_bytes(), "audio/mpeg", True, cache_path
+
+    chunks = _split_tts_chunks(cleaned, max_len=800)
+    parts: list[bytes] = []
+    media_type = "audio/mpeg"
+    for part_text in chunks:
+        audio_bytes, media_type = await _synthesize_single_chunk(part_text, target_voice, effective_rate)
+        parts.append(audio_bytes)
+    merged = b"".join(parts)
+    if use_cache and merged:
+        try:
+            cache_path.write_bytes(merged)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("写入 TTS 缓存失败: %s", exc)
+    return merged, media_type, False, cache_path
+
+
+async def synthesize_speech(
+    text: str,
+    *,
+    voice: str | None = None,
+    lang: str | None = None,
+    rate: str = "+7%",
+    speed: float | None = None,
+    use_cache: bool = True,
+) -> tuple[bytes, str]:
+    """多引擎文字转语音(兼容旧签名): 返回 (audio_bytes, media_type)。"""
+    audio_bytes, media_type, _, _ = await synthesize_speech_cached(
+        text, voice=voice, lang=lang, rate=rate, speed=speed, use_cache=use_cache
+    )
+    return audio_bytes, media_type

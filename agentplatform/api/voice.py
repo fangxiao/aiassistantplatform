@@ -14,9 +14,12 @@ router = APIRouter(prefix="/voice", tags=["voice"])
 
 
 class TTSRequest(BaseModel):
-    text: str = Field(..., min_length=1, max_length=2000)
+    text: str = Field(..., min_length=1, max_length=10000)
     voice: str | None = None
+    lang: str | None = Field(default=None, description="可选语言/口音: en-GB | en-US | zh-CN")
     rate: str = "+7%"
+    speed: float | None = Field(default=None, ge=0.5, le=2.0, description="可选倍速(0.5~2.0,覆盖 rate)")
+    return_url: bool = Field(default=False, description="True 时返回内容哈希缓存的 /api/files/raw 签名 URL")
 
 
 @router.get("/voices")
@@ -54,21 +57,54 @@ async def voice_asr(
         ) from exc
 
 
-@router.post("/tts")
-async def voice_tts(
-    payload: TTSRequest,
-    _user: User = Depends(get_current_user),
-) -> Response:
-    """多引擎文字转语音(支持 MiMo / CosyVoice2 / edge-tts)。"""
+async def _handle_tts(payload: TTSRequest) -> Response | dict:
+    from agentplatform.api.files import sign_file_path
+    from agentplatform.config import settings
+
     try:
-        audio_bytes, media_type = await voice_service.synthesize_speech(
+        audio_bytes, media_type, cache_hit, cache_path = await voice_service.synthesize_speech_cached(
             payload.text,
             voice=payload.voice,
+            lang=payload.lang,
             rate=payload.rate,
+            speed=payload.speed,
         )
-        return Response(content=audio_bytes, media_type=media_type)
+        if payload.return_url:
+            signed = sign_file_path(str(cache_path))
+            if settings.public_api_base:
+                signed = settings.public_api_base.rstrip("/") + signed
+            return {"url": signed, "cached": cache_hit, "size": len(audio_bytes), "media_type": media_type}
+        return Response(
+            content=audio_bytes,
+            media_type=media_type,
+            headers={
+                "X-TTS-Cache": "HIT" if cache_hit else "MISS",
+                "Cache-Control": "public, max-age=2592000",
+            },
+        )
     except voice_service.VoiceError as exc:
         code = 400 if "为空" in str(exc) else 502
         raise HTTPException(
             status_code=code, detail={"code": "voice_tts_error", "message": str(exc)}
         ) from exc
+
+
+@router.post("/tts")
+async def voice_tts(
+    payload: TTSRequest,
+    _user: User = Depends(get_current_user),
+):
+    """多引擎文字转语音(支持 MiMo / CosyVoice2 / edge-tts、内容哈希缓存与长文分段)。"""
+    return await _handle_tts(payload)
+
+
+audio_router = APIRouter(prefix="/audio", tags=["voice"])
+
+
+@audio_router.post("/tts")
+async def audio_tts_alias(
+    payload: TTSRequest,
+    _user: User = Depends(get_current_user),
+):
+    """兼容路径 POST /api/audio/tts(与 /api/voice/tts 同源,支持 en-GB/en-US/zh-CN 与内容哈希缓存)。"""
+    return await _handle_tts(payload)

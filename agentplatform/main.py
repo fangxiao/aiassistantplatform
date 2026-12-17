@@ -150,20 +150,67 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["X-Request-Id", "X-TTS-Cache"],
 )
+
+
+@app.middleware("http")
+async def request_id_middleware(request: Request, call_next):
+    """全链路 X-Request-Id 透传与访问日志(供跨服务联调排障)。"""
+    import time as _time
+    import uuid as _uuid
+
+    from agentplatform.core.llm.metrics import reset_request_id, set_request_id
+
+    rid = (request.headers.get("x-request-id") or "").strip()[:64] or _uuid.uuid4().hex[:16]
+    token = set_request_id(rid)
+    t0 = _time.monotonic()
+    try:
+        response = await call_next(request)
+        response.headers["X-Request-Id"] = rid
+        latency_ms = int((_time.monotonic() - t0) * 1000)
+        if request.url.path != "/api/health":
+            logger.info(
+                "http req_id=%s method=%s path=%s status=%d latency_ms=%d",
+                rid,
+                request.method,
+                request.url.path,
+                response.status_code,
+                latency_ms,
+            )
+        return response
+    except Exception:
+        latency_ms = int((_time.monotonic() - t0) * 1000)
+        logger.exception(
+            "http_error req_id=%s method=%s path=%s latency_ms=%d",
+            rid,
+            request.method,
+            request.url.path,
+            latency_ms,
+        )
+        raise
+    finally:
+        reset_request_id(token)
 
 
 @app.exception_handler(HTTPException)
 async def http_exception_handler(request: Request, exc: HTTPException) -> JSONResponse:
     """HTTPException -> {error: {code, message}}。"""
+    from agentplatform.core.llm.metrics import get_request_id
+
     if isinstance(exc.detail, dict):
         code = exc.detail.get("code", "http_error")
         message = exc.detail.get("message", str(exc.detail))
     else:
         code, message = "http_error", str(exc.detail)
+    headers = {}
+    rid = get_request_id()
+    if rid:
+        headers["X-Request-Id"] = rid
     return JSONResponse(
         status_code=exc.status_code,
         content={"error": {"code": code, "message": message}},
+        headers=headers,
     )
 
 
@@ -172,6 +219,12 @@ async def validation_exception_handler(
     request: Request, exc: RequestValidationError
 ) -> JSONResponse:
     """参数校验失败 -> 422 {error: {code, message}}。"""
+    from agentplatform.core.llm.metrics import get_request_id
+
+    headers = {}
+    rid = get_request_id()
+    if rid:
+        headers["X-Request-Id"] = rid
     return JSONResponse(
         status_code=422,
         content={
@@ -181,4 +234,5 @@ async def validation_exception_handler(
                 "details": exc.errors(),
             }
         },
+        headers=headers,
     )

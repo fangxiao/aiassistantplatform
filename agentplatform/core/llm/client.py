@@ -9,6 +9,7 @@ transport 参数供测试注入 httpx.MockTransport,不发起真实请求。
 
 import json
 import logging
+import time
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 
@@ -16,6 +17,7 @@ import httpx
 
 from agentplatform.config import settings
 from agentplatform.core.llm.http_client import make_http_client
+from agentplatform.core.llm.metrics import record_llm_call
 from agentplatform.core.llm.model import LlmEndpoint
 from agentplatform.core.llm.service import get_api_key
 
@@ -87,6 +89,9 @@ class OpenAIClient:
         """流式 chat.completions; 主端点遇 5xx/超时/网络异常时自动无缝降级切换到备用端点。"""
         endpoints_to_try = [self.endpoint] + self.fallback_endpoints
         last_error = None
+        last_status = 0
+        failovers = 0
+        t_start = time.monotonic()
 
         # 打磨:每个端点两次机会(连接级偶发失败同端点重试一次),再降级下一端点
         attempts: list[tuple[object, bool]] = []
@@ -95,6 +100,8 @@ class OpenAIClient:
             attempts.append((ep, True))  # 第二次 = 同端点重试
 
         for idx, (ep, is_retry) in enumerate(attempts):
+            if idx > 0 and not is_retry:
+                failovers += 1
             ep_base_url = ep.base_url.rstrip("/")
             ep_api_key = get_api_key(ep)
             ep_model = ep.model
@@ -130,6 +137,7 @@ class OpenAIClient:
                     if resp.status_code != 200:
                         body = (await resp.aread()).decode(errors="replace")[:300]
                         err_msg = f"HTTP {resp.status_code}: {body}"
+                        last_status = resp.status_code
                         if idx < len(attempts) - 1:
                             last_error = err_msg
                             # hub 20261022-1140:429/502(rpm/quota)指数退避——
@@ -139,6 +147,15 @@ class OpenAIClient:
 
                                 await _a.sleep(min(2.0 * (idx + 1), 8.0))
                             continue
+                        record_llm_call(
+                            kind="chat",
+                            model=ep_model,
+                            latency_ms=int((time.monotonic() - t_start) * 1000),
+                            status_code=resp.status_code,
+                            ok=False,
+                            failovers=failovers,
+                            error=err_msg,
+                        )
                         yield StreamEvent(type="error", error=err_msg)
                         return
 
@@ -216,6 +233,15 @@ class OpenAIClient:
                         if not has_yielded and idx < len(endpoints_to_try) - 1:
                             last_error = stream_error
                             continue
+                        record_llm_call(
+                            kind="chat",
+                            model=ep_model,
+                            latency_ms=int((time.monotonic() - t_start) * 1000),
+                            status_code=502,
+                            ok=False,
+                            failovers=failovers,
+                            error=stream_error,
+                        )
                         yield StreamEvent(type="error", error=stream_error)
                         return
 
@@ -233,6 +259,15 @@ class OpenAIClient:
                             ),
                             reasoning_content=full_reasoning,
                         )
+                    record_llm_call(
+                        kind="chat",
+                        model=ep_model,
+                        latency_ms=int((time.monotonic() - t_start) * 1000),
+                        status_code=200,
+                        ok=True,
+                        usage=usage,
+                        failovers=failovers,
+                    )
                     yield StreamEvent(
                         type="done",
                         message_id=message_id,
@@ -245,15 +280,35 @@ class OpenAIClient:
             except Exception as exc:
                 if not has_yielded and idx < len(attempts) - 1:
                     last_error = f"{type(exc).__name__}: {exc}"
+                    last_status = 0
                     if is_retry:
                         logger.warning(
                             "LLM 端点重试仍失败 (%s): %s", ep_base_url, type(exc).__name__
                         )
                     continue
-                yield StreamEvent(type="error", error=f"LLM 请求失败 ({ep_base_url}): {type(exc).__name__}: {exc}")
+                err_text = f"LLM 请求失败 ({ep_base_url}): {type(exc).__name__}: {exc}"
+                record_llm_call(
+                    kind="chat",
+                    model=ep_model,
+                    latency_ms=int((time.monotonic() - t_start) * 1000),
+                    status_code=0,
+                    ok=False,
+                    failovers=failovers,
+                    error=err_text,
+                )
+                yield StreamEvent(type="error", error=err_text)
                 return
 
         if last_error:
+            record_llm_call(
+                kind="chat",
+                model=self.model,
+                latency_ms=int((time.monotonic() - t_start) * 1000),
+                status_code=last_status,
+                ok=False,
+                failovers=failovers,
+                error=last_error,
+            )
             yield StreamEvent(type="error", error=f"所有端点均不可用，最后错误: {last_error}")
 
     async def complete(
@@ -275,7 +330,12 @@ class OpenAIClient:
             attempts.append((ep, True))
 
         last_error: str | None = None
+        last_status = 0
+        failovers = 0
+        t_start = time.monotonic()
         for idx, (ep, is_retry) in enumerate(attempts):
+            if idx > 0 and not is_retry:
+                failovers += 1
             ep_base_url = ep.base_url.rstrip("/")
             ep_api_key = get_api_key(ep)
             ep_model = ep.model
@@ -318,19 +378,39 @@ class OpenAIClient:
                 if resp.status_code != 200:
                     body = resp.text[:300]
                     err_msg = f"HTTP {resp.status_code}: {body}"
+                    last_status = resp.status_code
                     if idx < len(attempts) - 1:
                         last_error = err_msg
                         if resp.status_code in (429, 502, 503):
                             await _a.sleep(min(2.0 * (idx + 1), 8.0))
                         continue
+                    record_llm_call(
+                        kind="complete",
+                        model=ep_model,
+                        latency_ms=int((time.monotonic() - t_start) * 1000),
+                        status_code=resp.status_code,
+                        ok=False,
+                        failovers=failovers,
+                        error=err_msg,
+                    )
                     raise LLMError(err_msg)
 
                 data = resp.json()
                 if "error" in data and not data.get("choices"):
                     err_msg = str(data.get("error"))
+                    last_status = 502
                     if idx < len(attempts) - 1:
                         last_error = err_msg
                         continue
+                    record_llm_call(
+                        kind="complete",
+                        model=ep_model,
+                        latency_ms=int((time.monotonic() - t_start) * 1000),
+                        status_code=502,
+                        ok=False,
+                        failovers=failovers,
+                        error=err_msg,
+                    )
                     raise LLMError(err_msg)
 
                 choices = data.get("choices") or []
@@ -344,10 +424,21 @@ class OpenAIClient:
                 cleaned = _re.sub(r"<think>[\s\S]*?</think>", "", str(raw_content)).strip()
                 cleaned = cleaned.replace("<think>", "").replace("</think>", "").strip()
                 finish_reason = choices[0].get("finish_reason") if choices else None
+                res_model = str(data.get("model") or ep_model)
+                res_usage = data.get("usage") if isinstance(data.get("usage"), dict) else None
+                record_llm_call(
+                    kind="complete",
+                    model=res_model,
+                    latency_ms=int((time.monotonic() - t_start) * 1000),
+                    status_code=200,
+                    ok=True,
+                    usage=res_usage,
+                    failovers=failovers,
+                )
                 return CompleteResult(
                     content=cleaned,
-                    model=str(data.get("model") or ep_model),
-                    usage=data.get("usage") if isinstance(data.get("usage"), dict) else None,
+                    model=res_model,
+                    usage=res_usage,
                     finish_reason=finish_reason,
                 )
             except LLMError:
@@ -355,13 +446,33 @@ class OpenAIClient:
             except Exception as exc:
                 if idx < len(attempts) - 1:
                     last_error = f"{type(exc).__name__}: {exc}"
+                    last_status = 0
                     if is_retry:
                         logger.warning(
                             "LLM complete 重试仍失败 (%s): %s", ep_base_url, type(exc).__name__
                         )
                     continue
-                raise LLMError(f"LLM 请求失败 ({ep_base_url}): {type(exc).__name__}: {exc}") from exc
+                err_text = f"LLM 请求失败 ({ep_base_url}): {type(exc).__name__}: {exc}"
+                record_llm_call(
+                    kind="complete",
+                    model=ep_model,
+                    latency_ms=int((time.monotonic() - t_start) * 1000),
+                    status_code=0,
+                    ok=False,
+                    failovers=failovers,
+                    error=err_text,
+                )
+                raise LLMError(err_text) from exc
 
+        record_llm_call(
+            kind="complete",
+            model=self.model,
+            latency_ms=int((time.monotonic() - t_start) * 1000),
+            status_code=last_status,
+            ok=False,
+            failovers=failovers,
+            error=last_error,
+        )
         raise LLMError(f"所有端点均不可用，最后错误: {last_error}")
 
 

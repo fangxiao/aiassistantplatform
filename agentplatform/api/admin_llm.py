@@ -5,7 +5,7 @@
 
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from agentplatform.core.auth.dependencies import require_admin
@@ -65,3 +65,19 @@ async def patch_endpoint(
         )
     await session.commit()
     return endpoint
+
+
+metrics_router = APIRouter(prefix="/admin/metrics", tags=["admin"])
+
+
+@metrics_router.get("/llm")
+async def get_llm_metrics(
+    window_minutes: int = Query(default=60, ge=1, le=10080, description="统计时间窗口(分钟,默认60)"),
+    model: str | None = Query(default=None, description="可选模型过滤"),
+    kind: str | None = Query(default=None, description="可选类型过滤: chat | complete"),
+    _admin: User = Depends(require_admin),
+) -> dict:
+    """模型级可观测指标(调用量/P50/P95/Token/429/5xx/failover,仅 admin)。"""
+    from agentplatform.core.llm.metrics import query_llm_metrics
+
+    return query_llm_metrics(window_minutes=window_minutes, model=model, kind=kind)

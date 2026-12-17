@@ -370,6 +370,10 @@ class ClipDocumentIn(BaseModel):
     source_url: str | None = None
     source: str | None = "baize"
     tags: list[str] = Field(default_factory=list)
+    replace_existing: bool = Field(
+        default=False,
+        description="True 时按标题软删同名旧文档后再写入,支持全站文章增量同步幂等更新",
+    )
 
 
 @router.get("/knowledge-bases")
@@ -445,12 +449,21 @@ async def clip_document_to_kb(
         meta_lines.append(f"> 标签：{' '.join(f'#{t}' for t in clean_tags)}")
     full_md = ("\n".join(meta_lines) + "\n\n" + body_text) if meta_lines else body_text
 
+    clean_title = payload.title.strip()
+    replaced_count = 0
+    if payload.replace_existing:
+        existing_docs = await kb_service.list_documents(session, kb.id)
+        for old_doc in existing_docs:
+            if (old_doc.title or "").strip() == clean_title:
+                await kb_service.soft_delete_document(session, old_doc)
+                replaced_count += 1
+
     try:
         doc = await kb_service.add_document_from_text(
             session,
             kb,
             user,
-            title=payload.title.strip(),
+            title=clean_title,
             content=full_md,
             mime="text/markdown",
             source={"app": (payload.source or "api").strip() or "api"},
@@ -467,6 +480,7 @@ async def clip_document_to_kb(
         "id": str(doc.id),
         "kb_id": str(kb.id),
         "status": "processing",
+        "replaced_count": replaced_count,
     }
 
 

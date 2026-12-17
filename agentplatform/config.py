@@ -139,6 +139,12 @@ class Settings(BaseSettings):
     # 飞书通道(M22,需求 012):配置 app_id+app_secret 后启动,缺省不启动
     feishu_app_id: str = ""
     feishu_app_secret: str = ""
+    # 上游大模型异常飞书告警(配置 Webhook 或群 chat_id 任一即生效)
+    feishu_alert_webhook: str = ""
+    feishu_alert_chat_id: str = ""
+    llm_alert_error_threshold: int = 3
+    llm_alert_p95_ms: int = 30000
+    llm_alert_cooldown_s: int = 600
     # 通道会话默认绑定的助手插件名(空=平台默认助手)
     feishu_default_plugin: str = ""
     # 语音转写(P3-10,可选):OpenAI 兼容 /audio/transcriptions 端点;空=语音不转写
@@ -244,6 +250,7 @@ class Settings(BaseSettings):
     voice_groq_api_key: str = ""
     voice_groq_asr_model: str = "whisper-large-v3-turbo"
     voice_groq_proxy: str = ""
+    voice_asr_priority: str = "fast"  # fast (SenseVoice/Groq 优先, MiMo 兜底) | mimo (MiMo 优先)
     voice_default_tts_voice: str = "zh-CN-XiaoyiNeural"
 
     # 公开免登录应用发布模式限流(assistant_access,反哺清单 P0-2)
