@@ -199,8 +199,8 @@ class TestUnifiedTtsCacheAndLongText:
 class TestKbClipReplaceExisting:
     async def test_replace_existing_soft_deletes_same_title(self, monkeypatch) -> None:
         kb_id = uuid.uuid4()
-        old_doc = SimpleNamespace(id=uuid.uuid4(), title="AgentPlatform 架构详解")
-        other_doc = SimpleNamespace(id=uuid.uuid4(), title="另一篇文章")
+        old_doc = SimpleNamespace(id=uuid.uuid4(), filename="AgentPlatform 架构详解.md")
+        other_doc = SimpleNamespace(id=uuid.uuid4(), filename="另一篇文章.md")
         deleted: list[uuid.UUID] = []
         created: list[str] = []
 
@@ -216,7 +216,7 @@ class TestKbClipReplaceExisting:
         async def _fake_list_docs(_s, _kb_id):
             return [old_doc, other_doc]
 
-        async def _fake_soft_del(_s, doc):
+        async def _fake_soft_del(_s, _kb, doc, _u):
             deleted.append(doc.id)
 
         async def _fake_add_doc(_s, _kb, _u, *, title, content, mime, source):

@@ -450,12 +450,13 @@ async def clip_document_to_kb(
     full_md = ("\n".join(meta_lines) + "\n\n" + body_text) if meta_lines else body_text
 
     clean_title = payload.title.strip()
+    target_filenames = {clean_title, f"{clean_title}.md"}
     replaced_count = 0
     if payload.replace_existing:
         existing_docs = await kb_service.list_documents(session, kb.id)
         for old_doc in existing_docs:
-            if (old_doc.title or "").strip() == clean_title:
-                await kb_service.soft_delete_document(session, old_doc)
+            if (getattr(old_doc, "filename", None) or "").strip() in target_filenames:
+                await kb_service.soft_delete_document(session, kb, old_doc, user)
                 replaced_count += 1
 
     try:
