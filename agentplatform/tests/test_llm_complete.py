@@ -265,3 +265,65 @@ class TestLlmCompleteApi:
         assert len(client.fallback_endpoints) == 1
         assert client.fallback_endpoints[0].base_url == "https://api.ailearning.top/v1"
         assert client.fallback_endpoints[0].model == "DeepSeek-V4.1-Flash"
+
+    async def test_complete_stream_sse_and_images_api(self, monkeypatch) -> None:
+        from agentplatform.core.agent import image_edit, image_gen
+        from agentplatform.core.llm.client import StreamEvent
+
+        class _StreamClient:
+            model = "DeepSeek-V4.1-Flash"
+
+            async def stream(self, messages, **_kw):
+                yield StreamEvent(type="delta", text="你好，")
+                yield StreamEvent(type="delta", text="欢迎来到故宫。")
+                yield StreamEvent(type="done", usage={"prompt_tokens": 8, "completion_tokens": 6, "total_tokens": 14})
+
+        async def _fake_make_client(_s, _m, user_id=None):
+            return _StreamClient()
+
+        async def _fake_gen(args):
+            return json.dumps({"images": [{"url": "/api/files/raw?path=/tmp/a.png"}], "model": "sensenova-u1.5-lite"})
+
+        async def _fake_edit(args):
+            return json.dumps({"images": [{"id": "v1", "url": "/api/files/raw?path=/tmp/b.png"}], "failed": []})
+
+        class _FakeDB:
+            async def commit(self) -> None:
+                pass
+
+        async def _fake_user():
+            return SimpleNamespace(id=uuid.uuid4())
+
+        async def _fake_db():
+            yield _FakeDB()
+
+        monkeypatch.setattr("agentplatform.core.chat.service.make_llm_client", _fake_make_client)
+        monkeypatch.setattr(image_gen, "run", _fake_gen)
+        monkeypatch.setattr(image_edit, "run", _fake_edit)
+
+        app.dependency_overrides[get_current_user] = _fake_user
+        app.dependency_overrides[get_session] = _fake_db
+        try:
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+                rs = await ac.post(
+                    "/api/llm/complete",
+                    json={"prompt": "讲解故宫", "model_tier": "fast", "stream": True},
+                )
+                assert rs.status_code == 200
+                assert "event: delta" in rs.text
+                assert "欢迎来到故宫" in rs.text
+                assert "event: done" in rs.text
+
+                rg = await ac.post("/api/images/generations", json={"prompt": "日落长城"})
+                assert rg.status_code == 200, rg.text
+                assert rg.json()["images"][0]["url"] == "/api/files/raw?path=/tmp/a.png"
+
+                re = await ac.post(
+                    "/api/images/edits",
+                    json={"source_image": TINY_PNG, "prompt": "换为短发"},
+                )
+                assert re.status_code == 200, re.text
+                assert re.json()["images"][0]["url"] == "/api/files/raw?path=/tmp/b.png"
+        finally:
+            app.dependency_overrides.pop(get_current_user, None)
+            app.dependency_overrides.pop(get_session, None)

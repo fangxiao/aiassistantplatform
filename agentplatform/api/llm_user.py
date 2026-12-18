@@ -298,12 +298,14 @@ class LlmCompleteRequest(BaseModel):
     temperature: float | None = Field(default=None, ge=0.0, le=2.0)
     max_tokens: int | None = Field(default=None, ge=1, le=32768)
     model_tier: Literal["fast", "default", "strong"] = "default"
+    stream: bool = Field(default=False, description="True 时返回 SSE 流(delta/done/error)")
 
 
 class LlmCompleteResponse(BaseModel):
     content: str
     parsed_json: Any | None = None
     model: str
+    routed_provider: str | None = None
     usage: dict[str, int]
     latency_ms: int
 
@@ -396,12 +398,12 @@ def _normalize_usage(usage: dict | None) -> dict[str, int]:
     return {"prompt_tokens": pt, "completion_tokens": ct, "total_tokens": tt}
 
 
-@router.post("/complete", response_model=LlmCompleteResponse)
+@router.post("/complete")
 async def llm_complete(
     payload: LlmCompleteRequest,
     session: AsyncSession = Depends(get_session),
     user: User = Depends(get_current_user),
-) -> LlmCompleteResponse:
+):
     """无会话、不走 Agent Loop、不落消息表的轻量大模型直通接口。
 
     复用 Bearer JWT/PAT 鉴权、多模态 16kHz WAV 转码、multimodal_model 路由与端点容灾。
@@ -451,6 +453,61 @@ async def llm_complete(
         images=llm_images or None,
         audios=llm_audios or None,
     )
+
+    if payload.stream:
+        from fastapi.responses import StreamingResponse
+        from agentplatform.core.analytics.service import record_server_event_bg
+        from agentplatform.core.llm.metrics import get_request_id
+
+        req_id = get_request_id() or "-"
+
+        async def _sse_gen():
+            t0_s = time.monotonic()
+            usage_raw = None
+            try:
+                async for ev in client.stream(
+                    messages,
+                    temperature=payload.temperature,
+                    max_tokens=payload.max_tokens,
+                ):
+                    if ev.type == "delta" and ev.text:
+                        yield f"event: delta\ndata: {json.dumps({'text': ev.text}, ensure_ascii=False)}\n\n"
+                    elif ev.type == "error":
+                        yield f"event: error\ndata: {json.dumps({'message': ev.error or '生成失败'}, ensure_ascii=False)}\n\n"
+                        return
+                    elif ev.type == "done":
+                        usage_raw = ev.usage
+                usage_s = _normalize_usage(usage_raw)
+                lat_s = int((time.monotonic() - t0_s) * 1000)
+                record_app_tokens(app_id, usage_s["total_tokens"], daily_budget=daily_budget)
+                record_server_event_bg(
+                    event_name="llm_complete",
+                    user_id=str(user.id),
+                    app_id=app_id,
+                    props={
+                        "model": client.model,
+                        "tier": payload.model_tier,
+                        "tokens": usage_s["total_tokens"],
+                        "latency_ms": lat_s,
+                        "stream": True,
+                    },
+                )
+                _complete_logger.info(
+                    "llm.complete.stream req_id=%s app=%s user=%s tier=%s model=%s tokens=%s latency_ms=%d",
+                    req_id,
+                    app_id,
+                    user.id,
+                    payload.model_tier,
+                    client.model,
+                    usage_s["total_tokens"],
+                    lat_s,
+                )
+                yield f"event: done\ndata: {json.dumps({'model': client.model, 'usage': usage_s, 'latency_ms': lat_s}, ensure_ascii=False)}\n\n"
+            except Exception as exc:  # noqa: BLE001
+                yield f"event: error\ndata: {json.dumps({'message': str(exc)}, ensure_ascii=False)}\n\n"
+
+        return StreamingResponse(_sse_gen(), media_type="text/event-stream")
+
     rf = {"type": "json_object"} if payload.response_format == "json_object" else None
 
     t0 = time.monotonic()
@@ -500,6 +557,7 @@ async def llm_complete(
         content=res.content,
         parsed_json=parsed,
         model=res.model,
+        routed_provider=res.routed_provider,
         usage=usage,
         latency_ms=latency_ms,
     )

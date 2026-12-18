@@ -24,6 +24,7 @@ from agentplatform.api import (
     insights,
     admin_users,
     health,
+    images,
     kb,
     llm_user,
     mcp,
@@ -77,5 +78,6 @@ api_router.include_router(voice.audio_router)
 api_router.include_router(analytics.router)
 api_router.include_router(ops.router)
 api_router.include_router(ops.admin_router)
+api_router.include_router(images.router)
 
 

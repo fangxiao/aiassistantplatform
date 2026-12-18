@@ -41,6 +41,8 @@ class CompleteResult:
     model: str
     usage: dict | None = None
     finish_reason: str | None = None
+    routed_provider: str | None = None
+    routed_model: str | None = None
 
 
 class LLMError(Exception):
@@ -85,6 +87,9 @@ class OpenAIClient:
         self,
         messages: list[dict],
         tools: list[dict] | None = None,
+        *,
+        temperature: float | None = None,
+        max_tokens: int | None = None,
     ) -> AsyncIterator[StreamEvent]:
         """流式 chat.completions; 主端点遇 5xx/超时/网络异常时自动无缝降级切换到备用端点。"""
         endpoints_to_try = [self.endpoint] + self.fallback_endpoints
@@ -110,10 +115,12 @@ class OpenAIClient:
                 "model": ep_model,
                 "messages": messages,
                 "stream": True,
-                "max_tokens": settings.llm_max_tokens,
+                "max_tokens": max_tokens or settings.llm_max_tokens,
                 # 打磨:采集 token usage(OpenAI 兼容;个别网关不支持时在其分支报错可定位)
                 "stream_options": {"include_usage": True},
             }
+            if temperature is not None:
+                payload["temperature"] = temperature
             if tools:
                 payload["tools"] = tools
                 payload["tool_choice"] = "auto"
@@ -424,7 +431,9 @@ class OpenAIClient:
                 cleaned = _re.sub(r"<think>[\s\S]*?</think>", "", str(raw_content)).strip()
                 cleaned = cleaned.replace("<think>", "").replace("</think>", "").strip()
                 finish_reason = choices[0].get("finish_reason") if choices else None
-                res_model = str(data.get("model") or ep_model)
+                routed_provider = resp.headers.get("x-routed-provider")
+                routed_model = resp.headers.get("x-routed-model")
+                res_model = str(routed_model or data.get("model") or ep_model)
                 res_usage = data.get("usage") if isinstance(data.get("usage"), dict) else None
                 record_llm_call(
                     kind="complete",
@@ -440,6 +449,8 @@ class OpenAIClient:
                     model=res_model,
                     usage=res_usage,
                     finish_reason=finish_reason,
+                    routed_provider=routed_provider,
+                    routed_model=routed_model,
                 )
             except LLMError:
                 raise

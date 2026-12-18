@@ -24,6 +24,8 @@ ACTIVATION_EVENTS: frozenset[str] = frozenset(
         "llm_complete",
         "tts_play",
         "asr_use",
+        "image_gen",
+        "image_edit",
         "kb_search",
         "block_interact",
         "task_complete",
