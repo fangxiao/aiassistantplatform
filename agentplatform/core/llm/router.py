@@ -77,10 +77,10 @@ async def resolve_endpoint(
     own = [ep for ep in rows if user_id is not None and ep.owner_id == str(user_id)]
     shared = [ep for ep in rows if ep.owner_id is None]
     for ep in own:
-        if ep.model == model:
+        if ep.model.lower() == model.lower():
             return ep
     for ep in shared:
-        if ep.model == model:
+        if ep.model.lower() == model.lower():
             return ep
     for ep in own:
         if ep.is_default:

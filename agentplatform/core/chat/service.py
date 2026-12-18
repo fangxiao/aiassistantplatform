@@ -46,10 +46,22 @@ async def make_llm_client(
     from agentplatform.core.llm.model import LlmEndpoint
 
     endpoint = None
-    # 指定了模型:DB 精确匹配优先(用户自定义 > 平台共享)——用户自定义模型生效的前提;
-    # env 默认端点只做兜底,不再无条件抢占
+    # 指定了模型:DB 精确匹配优先(用户自定义 > 平台共享);
+    # 若回退到默认网关端点且调用方显式指定了非 auto 模型,保留目标模型名而非静默覆盖为 auto
     if model:
         endpoint = await resolve_endpoint(session, model, user_id=user_id)
+        if (
+            endpoint is not None
+            and model.lower() not in ("auto", "default")
+            and endpoint.model.lower() != model.lower()
+        ):
+            endpoint = LlmEndpoint(
+                name=f"{endpoint.name}:{model}",
+                base_url=endpoint.base_url,
+                model=model,
+                api_key_enc=endpoint.api_key_enc,
+                is_default=endpoint.is_default,
+            )
     if endpoint is None and settings.openai_base_url and settings.openai_api_key:
         endpoint = LlmEndpoint(
             name="default_env",

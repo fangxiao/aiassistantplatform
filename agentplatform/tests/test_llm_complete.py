@@ -245,3 +245,23 @@ class TestLlmCompleteApi:
         finally:
             app.dependency_overrides.pop(get_current_user, None)
             app.dependency_overrides.pop(get_session, None)
+
+    async def test_make_llm_client_preserves_target_model_and_fallback(self, monkeypatch) -> None:
+        from agentplatform.core.chat import service as chat_service
+
+        default_ep = _make_ep("auto", "https://api.eaglesine.com/v1")
+
+        async def _fake_resolve(_session, _model, user_id=None):
+            return default_ep
+
+        monkeypatch.setattr(chat_service, "resolve_endpoint", _fake_resolve)
+        monkeypatch.setattr(settings, "fallback_openai_base_url", "https://api.ailearning.top/v1")
+        monkeypatch.setattr(settings, "fallback_openai_api_key", "sk-fallback")
+        monkeypatch.setattr(settings, "fallback_default_model", "DeepSeek-V4.1-Flash")
+
+        client = await chat_service.make_llm_client(SimpleNamespace(), "gemma-4-31b")
+        assert client.base_url == "https://api.eaglesine.com/v1"
+        assert client.model == "gemma-4-31b"
+        assert len(client.fallback_endpoints) == 1
+        assert client.fallback_endpoints[0].base_url == "https://api.ailearning.top/v1"
+        assert client.fallback_endpoints[0].model == "DeepSeek-V4.1-Flash"
