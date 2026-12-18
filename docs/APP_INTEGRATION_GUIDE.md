@@ -28,7 +28,7 @@ X-Request-Id: <调用方链路追踪ID，可选，缺失则平台自动生成并
 
 ---
 
-## 二、平台 8 大核心能力接口速查
+## 二、平台 9 大核心能力接口速查
 
 ### 1. 轻量大模型直通（无会话 · 最低延迟 · 支持流式/JSON/多模态）
 - **端点**：`POST /api/llm/complete`
@@ -138,6 +138,16 @@ X-Request-Id: <调用方链路追踪ID，可选，缺失则平台自动生成并
 
 ---
 
+### 9. 统一地理 LBS 服务（高德纠偏 · 逆地理 · 智能周边搜索）
+- **周边景点/POI 查询**：`POST /api/geo/nearby`
+  - 入参：`{ "lat": 39.9163, "lng": 116.3972, "radius_m": 500, "coord_type": "wgs84", "keywords": "", "limit": 5, "session_key": "可选" }`
+  - 出参：自动 `WGS84→GCJ02` 纠偏，返回 `{ "address", "city", "gcj02", "pois": [...], "latency_ms" }`。
+- **中文口语地点智能检索**：`POST /api/geo/search`
+  - 入参：`{ "place": "地名/谐音", "keyword": "咖啡/热干面", "intent": "food | scenic | place", "lat": 39.9, "lng": 116.4, "city": "北京", "session_key": "default" }`
+  - 特性：内置高德 `inputtips` 谐音地名纠偏（返回 `resolved_anchor`）、两段式地标+周边检索与多轮会话地理锚点记忆。
+
+---
+
 ## 三、墨枢底层模型路由优先级总表
 
 | 能力 / 档位 | 第一优先级（主通道） | 第二优先级（自动 Failover） |
@@ -155,7 +165,7 @@ X-Request-Id: <调用方链路追踪ID，可选，缺失则平台自动生成并
 
 ## 四、现有 5 大应用接入收口清单
 
-- **AI 导游 (`travel`)**：将 `gateway/main.py` 中 3 处直连 `api.ailearning.top/v1/chat/completions` 替换为墨枢 `POST /api/llm/complete`（意图抽取与游记用 `model_tier="fast"`，实时导览加 `stream: true`），ASR/TTS 统一走 `/api/voice/*`。
+- **AI 导游 (`travel`)**：将 `gateway/main.py` 中 3 处直连 `api.ailearning.top/v1/chat/completions` 替换为墨枢 `POST /api/llm/complete`（意图抽取与游记用 `model_tier="fast"`，实时导览加 `stream: true`），高德地理能力替换为 `POST /api/geo/nearby` & `POST /api/geo/search`（彻底移除 `travel` 侧 `AMAP_KEY`），ASR/TTS 统一走 `/api/voice/*`。
 - **AI 造型 (`hairstyle`)**：将 `src/lib/ai-client.ts` 中 3 处直连替换为墨枢 `POST /api/images/edits`、`POST /api/images/generations` 与 `POST /api/llm/complete`（带 `images`）。
 - **AI Learning Hub (`ailearninghub`)**：`worker.js` 的 `/api/tts` 和埋点已接墨枢；将 `/api/chat` 切至墨枢 `/v1/chat/completions`（挂载全站 165 篇知识库 `f0cb74af-a0ca-4acd-a5df-c30a046e59d4`）。
 - **学生工作台 (`student`)**：已接入 `/api/llm/complete`、`/api/voice/*` 与埋点 SDK；确认 `PLATFORM_BASE_URL=https://ai-api.ailearning.top` 并挂载 `POST /api/ops/feedback` 点踩回流。

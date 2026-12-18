@@ -26,6 +26,8 @@ ACTIVATION_EVENTS: frozenset[str] = frozenset(
         "asr_use",
         "image_gen",
         "image_edit",
+        "geo_nearby",
+        "geo_search",
         "kb_search",
         "block_interact",
         "task_complete",

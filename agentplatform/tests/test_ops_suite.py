@@ -180,3 +180,45 @@ class TestOpsApiEndpoints:
         finally:
             app.dependency_overrides.pop(get_session, None)
             app.dependency_overrides.pop(require_admin, None)
+
+    async def test_geo_nearby_and_search_api(self, monkeypatch) -> None:
+        import json
+        from agentplatform.core.auth.dependencies import get_current_user
+        from agentplatform.core.registry.builtin import geo_nearby, geo_smart_search
+
+        async def _fake_nearby(**kwargs):
+            assert kwargs["lat"] == 39.9163
+            return json.dumps({"ok": True, "city": "北京市", "address": "故宫博物院", "pois": [{"name": "太和殿"}]})
+
+        async def _fake_search(**kwargs):
+            assert kwargs["place"] == "故宫"
+            assert kwargs["keyword"] == "咖啡"
+            return json.dumps({"ok": True, "resolved_anchor": "故宫博物院", "pois": [{"name": "角楼咖啡"}]})
+
+        class _FakeDB:
+            async def commit(self) -> None:
+                pass
+
+        async def _fake_db():
+            yield _FakeDB()
+
+        async def _fake_user():
+            return SimpleNamespace(id=uuid.uuid4())
+
+        monkeypatch.setattr(geo_nearby, "run", _fake_nearby)
+        monkeypatch.setattr(geo_smart_search, "run", _fake_search)
+        app.dependency_overrides[get_session] = _fake_db
+        app.dependency_overrides[get_current_user] = _fake_user
+        try:
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+                r1 = await ac.post("/api/geo/nearby", json={"lat": 39.9163, "lng": 116.3972})
+                assert r1.status_code == 200, r1.text
+                assert r1.json()["city"] == "北京市"
+                assert r1.json()["pois"][0]["name"] == "太和殿"
+
+                r2 = await ac.post("/api/geo/search", json={"place": "故宫", "keyword": "咖啡", "intent": "food"})
+                assert r2.status_code == 200, r2.text
+                assert r2.json()["resolved_anchor"] == "故宫博物院"
+        finally:
+            app.dependency_overrides.pop(get_session, None)
+            app.dependency_overrides.pop(get_current_user, None)

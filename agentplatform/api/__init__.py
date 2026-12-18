@@ -21,6 +21,7 @@ from agentplatform.api import (
     dev_session,
     diagnostics,
     files,
+    geo,
     insights,
     admin_users,
     health,
@@ -79,5 +80,6 @@ api_router.include_router(analytics.router)
 api_router.include_router(ops.router)
 api_router.include_router(ops.admin_router)
 api_router.include_router(images.router)
+api_router.include_router(geo.router)
 
 
