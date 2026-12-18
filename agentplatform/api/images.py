@@ -103,7 +103,7 @@ async def edit_image(
     raw = await image_edit.run(
         {
             "source_image_url": payload.source_image,
-            "edits": edits_list,
+            "tasks": edits_list,
             "size": payload.size,
         }
     )
