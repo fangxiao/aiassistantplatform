@@ -44,22 +44,31 @@ async def voice_asr(
             status_code=400, detail={"code": "empty_audio", "message": "录音文件为空"}
         )
     try:
-        return await voice_service.transcribe_audio(
+        res = await voice_service.transcribe_audio(
             audio_bytes,
             filename=file.filename or "recording.webm",
             content_type=file.content_type or "audio/webm",
             lang=lang,
             context=context,
         )
+        from agentplatform.core.analytics.service import record_server_event_bg
+
+        record_server_event_bg(
+            event_name="asr_use",
+            user_id=str(_user.id),
+            props={"lang": lang, "size": len(audio_bytes)},
+        )
+        return res
     except voice_service.VoiceError as exc:
         raise HTTPException(
             status_code=502, detail={"code": "voice_asr_error", "message": str(exc)}
         ) from exc
 
 
-async def _handle_tts(payload: TTSRequest) -> Response | dict:
+async def _handle_tts(payload: TTSRequest, user: User) -> Response | dict:
     from agentplatform.api.files import sign_file_path
     from agentplatform.config import settings
+    from agentplatform.core.analytics.service import record_server_event_bg
 
     try:
         audio_bytes, media_type, cache_hit, cache_path = await voice_service.synthesize_speech_cached(
@@ -68,6 +77,16 @@ async def _handle_tts(payload: TTSRequest) -> Response | dict:
             lang=payload.lang,
             rate=payload.rate,
             speed=payload.speed,
+        )
+        record_server_event_bg(
+            event_name="tts_play",
+            user_id=str(user.id),
+            props={
+                "lang": payload.lang or "",
+                "voice": payload.voice or "",
+                "cached": cache_hit,
+                "chars": len(payload.text),
+            },
         )
         if payload.return_url:
             signed = sign_file_path(str(cache_path))
@@ -95,7 +114,7 @@ async def voice_tts(
     _user: User = Depends(get_current_user),
 ):
     """多引擎文字转语音(支持 MiMo / CosyVoice2 / edge-tts、内容哈希缓存与长文分段)。"""
-    return await _handle_tts(payload)
+    return await _handle_tts(payload, _user)
 
 
 audio_router = APIRouter(prefix="/audio", tags=["voice"])
@@ -107,4 +126,4 @@ async def audio_tts_alias(
     _user: User = Depends(get_current_user),
 ):
     """兼容路径 POST /api/audio/tts(与 /api/voice/tts 同源,支持 en-GB/en-US/zh-CN 与内容哈希缓存)。"""
-    return await _handle_tts(payload)
+    return await _handle_tts(payload, _user)

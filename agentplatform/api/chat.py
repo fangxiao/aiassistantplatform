@@ -713,6 +713,19 @@ async def send_message(
                 detail={"code": "validation_error", "message": "单段音频不能超过 10MB"},
             )
 
+    from agentplatform.core.analytics.service import record_server_event_bg
+
+    record_server_event_bg(
+        event_name="chat_send",
+        user_id=str(user.id),
+        session_id=str(sid),
+        props={
+            "has_images": bool(payload.images),
+            "has_audios": bool(payload.audios),
+            "has_docs": bool(payload.docs),
+        },
+    )
+
     # M51-1/Octop steer:会话单飞锁——生成期间新消息在此排队等待,
     # 前一流结束(含取消/异常)自动放行本请求续答,而非并发写同会话
     from agentplatform.core.agent.steer import session_lock as _sess_lock

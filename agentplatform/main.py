@@ -156,14 +156,22 @@ app.add_middleware(
 
 @app.middleware("http")
 async def request_id_middleware(request: Request, call_next):
-    """全链路 X-Request-Id 透传与访问日志(供跨服务联调排障)。"""
+    """全链路 X-Request-Id 与 X-App-Id / X-End-User-Id 透传及访问日志。"""
     import time as _time
     import uuid as _uuid
 
+    from agentplatform.core.analytics.context import (
+        reset_analytics_context,
+        set_analytics_context,
+    )
     from agentplatform.core.llm.metrics import reset_request_id, set_request_id
 
     rid = (request.headers.get("x-request-id") or "").strip()[:64] or _uuid.uuid4().hex[:16]
     token = set_request_id(rid)
+    analytics_tokens = set_analytics_context(
+        request.headers.get("x-app-id"),
+        request.headers.get("x-end-user-id"),
+    )
     t0 = _time.monotonic()
     try:
         response = await call_next(request)
@@ -190,6 +198,7 @@ async def request_id_middleware(request: Request, call_next):
         )
         raise
     finally:
+        reset_analytics_context(analytics_tokens)
         reset_request_id(token)
 
 

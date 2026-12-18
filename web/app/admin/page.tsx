@@ -33,7 +33,58 @@ export default function AdminPage() {
   // 进入下方 useEffect 依赖,会导致"渲染→effect→setState→渲染"死循环
   // (20260929 事故:admin 页 3 分钟打出 2 万次 /admin/users 请求)
   const [me] = useState(() => getUser());
-  const [tab, setTab] = useState<"review" | "users" | "bots" | "invites">("review");
+  const [tab, setTab] = useState<"review" | "users" | "bots" | "invites" | "analytics">("review");
+  const [analyticsDays, setAnalyticsDays] = useState<number>(14);
+  const [analyticsApp, setAnalyticsApp] = useState<string>("");
+  const [analyticsOverview, setAnalyticsOverview] = useState<{
+    summary: {
+      total_events: number;
+      unique_users: number;
+      activated_users: number;
+      activation_rate: number;
+      dau_today: number;
+      wau_7d: number;
+      total_tokens: number;
+    };
+    by_app: {
+      app_id: string;
+      uv: number;
+      activated_uv: number;
+      activation_rate: number;
+      events: number;
+      server_calls: number;
+      total_tokens: number;
+    }[];
+    top_events: { event_name: string; count: number }[];
+    top_plugins: { plugin_id: string; count: number }[];
+  } | null>(null);
+  const [analyticsRetention, setAnalyticsRetention] = useState<{
+    summary: { cohort_users: number; avg_d1_rate: number; avg_d3_rate: number; avg_d7_rate: number };
+    cohorts: {
+      cohort_date: string;
+      new_users: number;
+      d1_users: number;
+      d1_rate: number;
+      d3_users: number;
+      d3_rate: number;
+      d7_users: number;
+      d7_rate: number;
+    }[];
+  } | null>(null);
+
+  const loadAnalytics = useCallback(async (days: number, appId: string) => {
+    try {
+      const qs = `days=${days}${appId ? `&app_id=${encodeURIComponent(appId)}` : ""}`;
+      const [ov, ret] = await Promise.all([
+        apiGet<NonNullable<typeof analyticsOverview>>(`/analytics/overview?${qs}`),
+        apiGet<NonNullable<typeof analyticsRetention>>(`/analytics/retention?${qs}`),
+      ]);
+      setAnalyticsOverview(ov);
+      setAnalyticsRetention(ret);
+    } catch (err) {
+      alert(`加载行为分析失败: ${err instanceof Error ? err.message : err}`);
+    }
+  }, []);
   // 邀请码(M24):注册邀请制管理
   const [invites, setInvites] = useState<
     { id: string; code: string; max_uses: number; used_count: number; disabled: boolean; expires_at: string | null }[]
@@ -106,7 +157,8 @@ export default function AdminPage() {
     void loadUsers("");
     if (tab === "bots") void loadBots();
     if (tab === "invites") void loadInvites();
-  }, [router, me, loadPlugins, loadUsers, loadBots, loadInvites, tab]);
+    if (tab === "analytics") void loadAnalytics(analyticsDays, analyticsApp);
+  }, [router, me, loadPlugins, loadUsers, loadBots, loadInvites, loadAnalytics, analyticsDays, analyticsApp, tab]);
 
   const review = async (plugin: PluginInfo, action: "approve" | "reject", reason?: string) => {
     try {
@@ -225,6 +277,7 @@ export default function AdminPage() {
             ["users", "👥 用户管理"],
             ["bots", `🤖 飞书机器人${bots.length ? ` (${bots.length})` : ""}`],
             ["invites", `🎟 邀请码${invites.length ? ` (${invites.length})` : ""}`],
+            ["analytics", "📊 行为与转化"],
           ] as const).map(([key, label]) => (
             <button
               key={key}
@@ -509,6 +562,135 @@ export default function AdminPage() {
                 </tbody>
               </table>
             </div>
+          </div>
+        )}
+
+        {tab === "analytics" && (
+          <div className="mt-6 space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4">
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  value={analyticsApp}
+                  onChange={(e) => setAnalyticsApp(e.target.value)}
+                  className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs text-slate-700"
+                >
+                  <option value="">全部应用</option>
+                  <option value="ailearning_hub">AI Learning Hub (ailearning.top)</option>
+                  <option value="student">学生工作台 (student)</option>
+                  <option value="travel_guide">AI 导游 (travel_guide)</option>
+                  <option value="ai_styling">AI 造型 (ai_styling)</option>
+                  <option value="baize">BrowserAgent 白泽 (baize)</option>
+                  <option value="platform_web">平台 WebUI (platform_web)</option>
+                  <option value="feishu">飞书渠道 (feishu)</option>
+                </select>
+                <select
+                  value={analyticsDays}
+                  onChange={(e) => setAnalyticsDays(Number(e.target.value))}
+                  className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs text-slate-700"
+                >
+                  <option value={7}>近 7 天</option>
+                  <option value={14}>近 14 天</option>
+                  <option value={30}>近 30 天</option>
+                </select>
+                <button
+                  type="button"
+                  onClick={() => void loadAnalytics(analyticsDays, analyticsApp)}
+                  className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs text-slate-600 hover:bg-slate-50"
+                >
+                  刷新
+                </button>
+              </div>
+              <code className="rounded bg-slate-100 px-2.5 py-1 text-[11px] text-slate-600">
+                {`<script src="https://ai-api.ailearning.top/api/analytics/sdk.js" data-app="your_app"></script>`}
+              </code>
+            </div>
+
+            {analyticsOverview && (
+              <>
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                  {[
+                    ["总活跃 UV", String(analyticsOverview.summary.unique_users), `今日 DAU ${analyticsOverview.summary.dau_today}`],
+                    ["已激活用户", String(analyticsOverview.summary.activated_users), `7日 WAU ${analyticsOverview.summary.wau_7d}`],
+                    ["激活率", `${(analyticsOverview.summary.activation_rate * 100).toFixed(1)}%`, `总事件 ${analyticsOverview.summary.total_events}`],
+                    ["次日平均留存 (D1)", `${((analyticsRetention?.summary.avg_d1_rate || 0) * 100).toFixed(1)}%`, `Token ${analyticsOverview.summary.total_tokens.toLocaleString()}`],
+                  ].map(([title, val, sub]) => (
+                    <div key={title} className="rounded-xl border border-slate-200 bg-white p-4">
+                      <div className="text-[11px] text-slate-500">{title}</div>
+                      <div className="mt-1 text-2xl font-extrabold text-slate-900">{val}</div>
+                      <div className="mt-1 text-[11px] text-slate-400">{sub}</div>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
+                  <div className="border-b border-slate-100 px-4 py-3 text-xs font-bold text-slate-700">
+                    各垂直应用激活与成本归因
+                  </div>
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-slate-50 text-[11px] text-slate-500">
+                      <tr>
+                        <th className="px-4 py-2.5">应用 ID</th>
+                        <th className="px-4 py-2.5">活跃 UV</th>
+                        <th className="px-4 py-2.5">已激活 UV</th>
+                        <th className="px-4 py-2.5">激活率</th>
+                        <th className="px-4 py-2.5">总事件</th>
+                        <th className="px-4 py-2.5">服务端调用</th>
+                        <th className="px-4 py-2.5">Token 消耗</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {analyticsOverview.by_app.map((row) => (
+                        <tr key={row.app_id} className="hover:bg-slate-50/70">
+                          <td className="px-4 py-2.5 font-mono font-semibold text-slate-800">{row.app_id}</td>
+                          <td className="px-4 py-2.5">{row.uv}</td>
+                          <td className="px-4 py-2.5">{row.activated_uv}</td>
+                          <td className="px-4 py-2.5 font-semibold text-emerald-700">{(row.activation_rate * 100).toFixed(1)}%</td>
+                          <td className="px-4 py-2.5">{row.events}</td>
+                          <td className="px-4 py-2.5">{row.server_calls}</td>
+                          <td className="px-4 py-2.5 font-mono">{row.total_tokens.toLocaleString()}</td>
+                        </tr>
+                      ))}
+                      {analyticsOverview.by_app.length === 0 && (
+                        <tr><td colSpan={7} className="px-4 py-8 text-center text-slate-400">暂无埋点数据，接入 SDK 或调用 API 后自动展示</td></tr>
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+
+                {analyticsRetention && (
+                  <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
+                    <div className="border-b border-slate-100 px-4 py-3 text-xs font-bold text-slate-700">
+                      用户留存 Cohort（D1 / D3 / D7）
+                    </div>
+                    <table className="w-full text-left text-xs">
+                      <thead className="bg-slate-50 text-[11px] text-slate-500">
+                        <tr>
+                          <th className="px-4 py-2.5">首访日期</th>
+                          <th className="px-4 py-2.5">新增用户</th>
+                          <th className="px-4 py-2.5">次日留存 (D1)</th>
+                          <th className="px-4 py-2.5">3 日留存 (D3)</th>
+                          <th className="px-4 py-2.5">7 日留存 (D7)</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {analyticsRetention.cohorts.map((c) => (
+                          <tr key={c.cohort_date} className="hover:bg-slate-50/70">
+                            <td className="px-4 py-2.5 font-mono text-slate-700">{c.cohort_date}</td>
+                            <td className="px-4 py-2.5 font-semibold">{c.new_users}</td>
+                            <td className="px-4 py-2.5">{c.d1_users} ({(c.d1_rate * 100).toFixed(1)}%)</td>
+                            <td className="px-4 py-2.5">{c.d3_users} ({(c.d3_rate * 100).toFixed(1)}%)</td>
+                            <td className="px-4 py-2.5">{c.d7_users} ({(c.d7_rate * 100).toFixed(1)}%)</td>
+                          </tr>
+                        ))}
+                        {analyticsRetention.cohorts.length === 0 && (
+                          <tr><td colSpan={5} className="px-4 py-8 text-center text-slate-400">暂无留存数据</td></tr>
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </>
+            )}
           </div>
         )}
       </main>

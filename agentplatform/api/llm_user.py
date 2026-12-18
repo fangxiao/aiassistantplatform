@@ -456,8 +456,20 @@ async def llm_complete(
     usage = _normalize_usage(res.usage)
     parsed = _try_parse_json(res.content) if payload.response_format == "json_object" else None
 
+    from agentplatform.core.analytics.service import record_server_event_bg
     from agentplatform.core.llm.metrics import get_request_id
 
+    record_server_event_bg(
+        event_name="llm_complete",
+        user_id=str(user.id),
+        props={
+            "model": res.model,
+            "tier": payload.model_tier,
+            "tokens": usage["total_tokens"],
+            "latency_ms": latency_ms,
+            "has_media": has_media,
+        },
+    )
     _complete_logger.info(
         "llm.complete req_id=%s user=%s tier=%s media=%s format=%s model=%s tokens=%s latency_ms=%d",
         get_request_id() or "-",

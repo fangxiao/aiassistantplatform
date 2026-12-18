@@ -8,6 +8,7 @@ from fastapi import APIRouter
 
 from agentplatform.api import (
     admin_llm,
+    analytics,
     auth_ext,
     channel,
     assistant_access,
@@ -72,5 +73,6 @@ api_router.include_router(scheduler.router)
 api_router.include_router(openai_compat.router)
 api_router.include_router(voice.router)
 api_router.include_router(voice.audio_router)
+api_router.include_router(analytics.router)
 
 
