@@ -68,6 +68,7 @@ async def _tick() -> int:
 
 async def _loop() -> None:
     last_retention = 0.0  # M33:保留策略清理每小时跑一次即可,不必每 tick
+    last_inspect_date = ""  # M54:每日一次全链路巡检 + 飞书早报 + 媒体存储清理
     while True:
         try:
             await _tick()
@@ -80,6 +81,28 @@ async def _loop() -> None:
 
                 async with SessionLocal() as db:
                     await reap_expired_runs(db)
+
+            now_utc = datetime.now(UTC)
+            today_str = now_utc.strftime("%Y-%m-%d")
+            if (
+                settings.ops_daily_inspect_enabled
+                and now_utc.hour == settings.ops_daily_inspect_hour_utc
+                and last_inspect_date != today_str
+            ):
+                last_inspect_date = today_str
+                try:
+                    from agentplatform.core.db.engine import SessionLocal
+                    from agentplatform.core.ops.inspect import run_daily_inspection
+
+                    async with SessionLocal() as db:
+                        report = await run_daily_inspection(db, push_feishu=True, run_cleanup=True)
+                    logger.info(
+                        "ops daily inspect done: status=%s feishu=%s",
+                        report.get("overall_status"),
+                        report.get("feishu_pushed"),
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("ops daily inspect failed: %s", exc)
         except asyncio.CancelledError:
             raise
         except Exception:

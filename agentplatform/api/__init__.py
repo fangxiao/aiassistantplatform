@@ -30,6 +30,7 @@ from agentplatform.api import (
     memory,
     notify,
     openai_compat,
+    ops,
     plugins,
     registry,
     scheduler,
@@ -74,5 +75,7 @@ api_router.include_router(openai_compat.router)
 api_router.include_router(voice.router)
 api_router.include_router(voice.audio_router)
 api_router.include_router(analytics.router)
+api_router.include_router(ops.router)
+api_router.include_router(ops.admin_router)
 
 

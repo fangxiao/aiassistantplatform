@@ -145,6 +145,19 @@ class Settings(BaseSettings):
     llm_alert_error_threshold: int = 3
     llm_alert_p95_ms: int = 30000
     llm_alert_cooldown_s: int = 600
+    # 每日自动巡检 + 飞书经营早报 + 媒体存储自动清理(默认每日 UTC 01:00 = 北京时间 09:00)
+    ops_daily_inspect_enabled: bool = True
+    ops_daily_inspect_hour_utc: int = 1
+    ops_inspect_urls: str = (
+        "https://agent.ailearning.top/,"
+        "https://ai-api.ailearning.top/api/health,"
+        "https://ailearning.top/,"
+        "https://student.ailearning.top/"
+    )
+    ops_disk_warn_percent: int = 85
+    ops_ssl_warn_days: int = 15
+    ops_tts_cache_ttl_days: int = 30
+    ops_upload_ttl_days: int = 30
     # 通道会话默认绑定的助手插件名(空=平台默认助手)
     feishu_default_plugin: str = ""
     # 语音转写(P3-10,可选):OpenAI 兼容 /audio/transcriptions 端点;空=语音不转写

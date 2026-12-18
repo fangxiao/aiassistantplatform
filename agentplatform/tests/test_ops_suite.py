@@ -1,0 +1,182 @@
+"""运营与稳定性中台(每日巡检、限流预算熔断、热配置、用户反馈、存储清理)单元测试。"""
+
+from __future__ import annotations
+
+import os
+import time
+import uuid
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from fastapi import HTTPException
+from httpx import ASGITransport, AsyncClient
+
+from agentplatform.core.auth.dependencies import require_admin
+from agentplatform.core.db.session import get_session
+from agentplatform.core.llm import metrics as llm_metrics
+from agentplatform.core.ops import guard as ops_guard
+from agentplatform.core.ops import inspect as ops_inspect
+from agentplatform.core.ops import service as ops_service
+from agentplatform.main import app
+
+
+@pytest.mark.asyncio
+class TestAppGuardAndHotConfig:
+    async def test_rpm_limit_and_daily_budget_circuit_breaker(self, monkeypatch) -> None:
+        ops_guard.reset_guard_state()
+        ops_service.invalidate_config_cache()
+
+        async def _fake_cfg(_db, app_id: str, **_kw):
+            if app_id == "travel_guide":
+                return {"app_id": app_id, "rpm_limit": 2, "daily_token_budget": 1000, "config": {}}
+            return {"app_id": app_id, "rpm_limit": 0, "daily_token_budget": 0, "config": {}}
+
+        monkeypatch.setattr(ops_guard, "get_app_config", _fake_cfg)
+        db = SimpleNamespace()
+
+        await ops_guard.enforce_app_guard(db, "travel_guide")
+        await ops_guard.enforce_app_guard(db, "travel_guide")
+        with pytest.raises(HTTPException) as exc:
+            await ops_guard.enforce_app_guard(db, "travel_guide")
+        assert exc.value.status_code == 429
+
+        # 其他应用完全不受影响
+        await ops_guard.enforce_app_guard(db, "student")
+
+        # 预算 80% 软预警 + 100% 熔断
+        ops_guard.reset_guard_state()
+        sent: list[str] = []
+
+        async def _fake_alert(title: str, lines: list[str]) -> bool:
+            sent.append(title)
+            return True
+
+        monkeypatch.setattr(llm_metrics, "_send_feishu_alert", _fake_alert)
+        ops_guard.record_app_tokens("travel_guide", 850, daily_budget=1000)
+        import asyncio
+
+        await asyncio.sleep(0)
+        assert len(sent) == 1
+
+        ops_guard.record_app_tokens("travel_guide", 200, daily_budget=1000)
+        with pytest.raises(HTTPException) as exc2:
+            await ops_guard.enforce_app_guard(db, "travel_guide")
+        assert exc2.value.status_code == 429
+        assert ops_guard.get_quota_snapshot()["apps"][0]["today_tokens"] == 1050
+
+    async def test_hot_model_override_priority(self, monkeypatch) -> None:
+        async def _fake_cfg(_db, app_id: str, **_kw):
+            if app_id == "student":
+                return {"config": {"model_overrides": {"fast": "student-fast-v2"}}}
+            if app_id == "global":
+                return {"config": {"model_overrides": {"fast": "global-fast", "strong": "global-strong"}}}
+            return {"config": {}}
+
+        monkeypatch.setattr(ops_service, "get_app_config", _fake_cfg)
+        assert await ops_service.resolve_hot_model_override(SimpleNamespace(), app_id="student", tier="fast") == "student-fast-v2"
+        assert await ops_service.resolve_hot_model_override(SimpleNamespace(), app_id="student", tier="strong") == "global-strong"
+        assert await ops_service.resolve_hot_model_override(SimpleNamespace(), app_id="other", tier="fast") == "global-fast"
+
+
+class TestMediaStorageCleanupAndReport:
+    def test_cleanup_removes_only_expired_files(self, tmp_path: Path) -> None:
+        tts_dir = tmp_path / "tts_cache"
+        up_dir = tmp_path / "uploads"
+        tts_dir.mkdir()
+        up_dir.mkdir()
+
+        old_f = tts_dir / "old.mp3"
+        new_f = tts_dir / "new.mp3"
+        old_u = up_dir / "old.wav"
+        old_f.write_bytes(b"a" * 2048)
+        new_f.write_bytes(b"b" * 2048)
+        old_u.write_bytes(b"c" * 2048)
+
+        expired_ts = time.time() - 40 * 86400
+        os.utime(old_f, (expired_ts, expired_ts))
+        os.utime(old_u, (expired_ts, expired_ts))
+
+        res = ops_inspect.cleanup_media_storage(tts_ttl_days=30, upload_ttl_days=30, base_dir=tmp_path)
+        assert res["removed_files"] == 2
+        assert not old_f.exists()
+        assert not old_u.exists()
+        assert new_f.exists()
+
+    def test_format_inspection_report(self) -> None:
+        report = {
+            "date": "2026-12-18",
+            "overall_status": "ok",
+            "infra": {"pg_ok": True, "disk": {"used_percent": 42.5, "free_gb": 28.0}},
+            "sites": [{"url": "https://ailearning.top/", "status": "ok", "http_code": 200, "ssl_days_left": 65, "error": None}],
+            "yesterday_analytics": {
+                "unique_users": 120,
+                "activated_users": 48,
+                "activation_rate": 0.4,
+                "total_tokens": 52000,
+                "by_app": [{"app_id": "ailearning_hub", "uv": 80, "activated_uv": 30, "total_tokens": 20000}],
+            },
+            "llm_24h": {"total_calls": 300, "p95_ms": 1800, "count_429": 0, "count_5xx": 1, "failover_count": 1},
+            "storage_cleanup": {"removed_files": 5, "freed_mb": 12.4},
+        }
+        title, lines = ops_inspect.format_inspection_report(report)
+        assert "正常" in title
+        text = "\n".join(lines)
+        assert "42.5%" in text
+        assert "ailearning_hub" in text
+        assert "12.4 MB" in text
+
+
+@pytest.mark.asyncio
+class TestOpsApiEndpoints:
+    async def test_feedback_submit_and_admin_inspect(self, monkeypatch) -> None:
+        saved: list = []
+
+        class _FakeDB:
+            def add(self, obj) -> None:
+                saved.append(obj)
+
+            async def flush(self) -> None:
+                pass
+
+            async def commit(self) -> None:
+                pass
+
+        async def _fake_db():
+            yield _FakeDB()
+
+        async def _fake_admin():
+            return SimpleNamespace(id=uuid.uuid4(), email="admin@test.dev", role="admin")
+
+        async def _fake_inspect(_db, *, push_feishu=False, run_cleanup=True):
+            return {"overall_status": "ok", "push_feishu": push_feishu, "run_cleanup": run_cleanup}
+
+        monkeypatch.setattr(ops_inspect, "run_daily_inspection", _fake_inspect)
+        app.dependency_overrides[get_session] = _fake_db
+        app.dependency_overrides[require_admin] = _fake_admin
+        try:
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+                r_fb = await ac.post(
+                    "/api/ops/feedback",
+                    headers={"X-App-Id": "student", "X-Request-Id": "req-999"},
+                    json={
+                        "rating": -1,
+                        "category": "hallucination",
+                        "comment": "这道数学题答案算错了",
+                        "input_excerpt": "求解 x^2=4",
+                        "output_excerpt": "x=3",
+                    },
+                )
+                assert r_fb.status_code == 201, r_fb.text
+                assert len(saved) == 1
+                assert saved[0].app_id == "student"
+                assert saved[0].request_id == "req-999"
+                assert saved[0].rating == -1
+
+                r_insp = await ac.post("/api/admin/ops/inspect?push_feishu=true")
+                assert r_insp.status_code == 200
+                assert r_insp.json()["overall_status"] == "ok"
+                assert r_insp.json()["push_feishu"] is True
+        finally:
+            app.dependency_overrides.pop(get_session, None)
+            app.dependency_overrides.pop(require_admin, None)

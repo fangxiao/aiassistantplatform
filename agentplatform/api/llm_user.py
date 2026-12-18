@@ -409,6 +409,7 @@ async def llm_complete(
     _validate_complete_media(payload)
 
     from agentplatform.core.agent.messages import build_messages
+    from agentplatform.core.analytics.context import get_app_id
     from agentplatform.core.chat.service import (
         ChatError,
         _inline_audio,
@@ -416,9 +417,22 @@ async def llm_complete(
         make_llm_client,
     )
     from agentplatform.core.llm.client import LLMError
+    from agentplatform.core.ops.guard import enforce_app_guard, record_app_tokens
+    from agentplatform.core.ops.service import get_app_config, resolve_hot_model_override
+
+    app_id = get_app_id()
+    await enforce_app_guard(session, app_id)
 
     has_media = bool(payload.images or payload.audios)
-    target_model = _resolve_tier_model(payload.model_tier, has_media=has_media)
+    hot_model = await resolve_hot_model_override(
+        session, app_id=app_id, tier=payload.model_tier, has_media=has_media
+    )
+    target_model = hot_model or _resolve_tier_model(payload.model_tier, has_media=has_media)
+    try:
+        app_cfg = await get_app_config(session, app_id)
+        daily_budget = int(app_cfg.get("daily_token_budget") or 0)
+    except Exception:  # noqa: BLE001
+        daily_budget = 0
     try:
         client = await make_llm_client(session, target_model, user_id=str(user.id))
     except ChatError as exc:
@@ -454,6 +468,7 @@ async def llm_complete(
     latency_ms = int((time.monotonic() - t0) * 1000)
 
     usage = _normalize_usage(res.usage)
+    record_app_tokens(app_id, usage["total_tokens"], daily_budget=daily_budget)
     parsed = _try_parse_json(res.content) if payload.response_format == "json_object" else None
 
     from agentplatform.core.analytics.service import record_server_event_bg

@@ -713,7 +713,11 @@ async def send_message(
                 detail={"code": "validation_error", "message": "单段音频不能超过 10MB"},
             )
 
+    from agentplatform.core.analytics.context import get_app_id
     from agentplatform.core.analytics.service import record_server_event_bg
+    from agentplatform.core.ops.guard import enforce_app_guard
+
+    await enforce_app_guard(session, get_app_id())
 
     record_server_event_bg(
         event_name="chat_send",
