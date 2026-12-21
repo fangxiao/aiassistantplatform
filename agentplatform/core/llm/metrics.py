@@ -153,10 +153,12 @@ def query_llm_metrics(
     }
 
 
-async def _send_feishu_alert(title: str, lines: list[str]) -> bool:
+async def _send_feishu_alert(
+    title: str, lines: list[str], *, prefix: str = "【墨枢 LLM 告警】"
+) -> bool:
     """推送飞书群告警:优先 Webhook,其次复用 FEISHU_APP_ID/SECRET 发指定群 chat_id。"""
     global _FEISHU_TOKEN_CACHE
-    body_text = f"【墨枢 LLM 告警】{title}\n" + "\n".join(lines)
+    body_text = f"{prefix}{title}\n" + "\n".join(lines)
 
     if settings.feishu_alert_webhook:
         try:

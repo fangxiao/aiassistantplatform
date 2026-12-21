@@ -150,3 +150,21 @@ async def admin_trigger_inspect(
     return await ops_inspect.run_daily_inspection(
         session, push_feishu=push_feishu, run_cleanup=run_cleanup
     )
+
+
+@admin_router.get("/inspect/latest")
+async def admin_latest_inspect(
+    _admin: User = Depends(require_admin),
+) -> dict:
+    """读取最近一次自动/手动巡检报告。"""
+    report = ops_inspect.load_latest_inspection()
+    return report or {"overall_status": "none", "message": "暂无历史巡检记录"}
+
+
+@admin_router.get("/inspect/history")
+async def admin_inspect_history(
+    limit: int = Query(default=14, ge=1, le=90),
+    _admin: User = Depends(require_admin),
+) -> list[dict]:
+    """查看最近 N 天的每日巡检摘要列表。"""
+    return ops_inspect.list_inspection_history(limit=limit)

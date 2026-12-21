@@ -149,13 +149,19 @@ class Settings(BaseSettings):
     ops_daily_inspect_enabled: bool = True
     ops_daily_inspect_hour_utc: int = 1
     ops_inspect_urls: str = (
+        "https://api.ailearning.top/health,"
+        "https://ai-api.ailearning.top/api/specs/revision,"
         "https://agent.ailearning.top/,"
-        "https://ai-api.ailearning.top/api/health,"
         "https://ailearning.top/,"
-        "https://student.ailearning.top/"
+        "https://student.ailearning.top/,"
+        "https://student.ailearning.top/api/health,"
+        "https://hairstyle.ailearning.top/,"
+        "https://guide.ailearning.top/"
     )
     ops_disk_warn_percent: int = 85
+    ops_mem_warn_percent: int = 85
     ops_ssl_warn_days: int = 15
+    ops_inspect_retention_days: int = 30
     ops_tts_cache_ttl_days: int = 30
     ops_upload_ttl_days: int = 30
     # 通道会话默认绑定的助手插件名(空=平台默认助手)

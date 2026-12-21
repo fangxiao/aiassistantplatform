@@ -181,6 +181,56 @@ class TestOpsApiEndpoints:
             app.dependency_overrides.pop(get_session, None)
             app.dependency_overrides.pop(require_admin, None)
 
+    async def test_inspect_report_persistence_and_history_endpoints(
+        self, monkeypatch, tmp_path: Path
+    ) -> None:
+        from agentplatform.config import settings as cfg
+
+        # 默认巡检 URL 必须覆盖网关 + 墨枢 + 全部上层应用
+        urls = [u.strip() for u in cfg.ops_inspect_urls.split(",") if u.strip()]
+        for must_have in (
+            "api.ailearning.top",
+            "ai-api.ailearning.top",
+            "agent.ailearning.top",
+            "ailearning.top",
+            "student.ailearning.top",
+            "hairstyle.ailearning.top",
+            "guide.ailearning.top",
+        ):
+            assert any(must_have in u for u in urls), f"missing {must_have} in default ops_inspect_urls"
+
+        sample = {
+            "date": "2026-12-21",
+            "overall_status": "ok",
+            "infra": {"pg_ok": True, "disk": {"used_percent": 74.0, "free_gb": 7.6}, "memory": {"used_percent": 70.0, "avail_mb": 520}},
+            "sites": [{"url": "https://student.ailearning.top/", "status": "ok", "http_code": 200, "latency_ms": 120, "ssl_days_left": 86, "error": None}],
+            "yesterday_analytics": {"unique_users": 3, "activated_users": 2, "activation_rate": 0.66, "total_tokens": 1200, "by_app": []},
+            "llm_24h": {"total_calls": 10, "p95_ms": 900, "count_429": 0, "count_5xx": 0, "failover_count": 0},
+            "anomalies_24h": {"bad_feedback_count": 0, "failed_task_runs": 0},
+        }
+        ops_inspect._save_inspection_report(sample, base_dir=tmp_path)
+        report_dir = tmp_path / "inspect_reports"
+        monkeypatch.setattr(ops_inspect, "_inspect_report_dir", lambda base_dir=None: report_dir)
+
+        async def _fake_admin():
+            return SimpleNamespace(id=uuid.uuid4(), email="admin@test.dev", role="admin")
+
+        app.dependency_overrides[require_admin] = _fake_admin
+        try:
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+                r1 = await ac.get("/api/admin/ops/inspect/latest")
+                assert r1.status_code == 200
+                assert r1.json()["date"] == "2026-12-21"
+
+                r2 = await ac.get("/api/admin/ops/inspect/history?limit=7")
+                assert r2.status_code == 200
+                hist = r2.json()
+                assert len(hist) == 1
+                assert hist[0]["sites_total"] == 1
+                assert hist[0]["disk_used_percent"] == 74.0
+        finally:
+            app.dependency_overrides.pop(require_admin, None)
+
     async def test_geo_nearby_and_search_api(self, monkeypatch) -> None:
         import json
         from agentplatform.core.auth.dependencies import get_current_user
