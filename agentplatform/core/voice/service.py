@@ -29,6 +29,7 @@ logger = logging.getLogger(__name__)
 
 _MIMO_KEY_IDX = 0
 _HTTP_CLIENTS: dict[str, httpx.AsyncClient] = {}
+_INFLIGHT_TTS: dict[str, asyncio.Future[tuple[bytes, str, Path]]] = {}
 
 
 def _get_http_client(proxy_url: str | None = None) -> httpx.AsyncClient:
@@ -366,101 +367,167 @@ def _tts_cache_path(cleaned: str, voice: str, rate: str) -> Path:
     return cache_dir / f"{digest}.mp3"
 
 
-async def _synthesize_single_chunk(cleaned: str, target_voice: str, rate: str) -> tuple[bytes, str]:
-    # 1. 小米 MiMo 2.5 TTS (多 Key 轮询 + 故障自动回落)
-    if target_voice.startswith("mimo:"):
-        mimo_keys = _next_mimo_keys()
-        if mimo_keys:
-            mimo_voice = target_voice.split(":", 1)[1] or "mimo_default"
-            is_en = mimo_voice in ("Chloe", "Mia", "Milo", "Dean")
-            style_hint = (
-                "Speak like a warm, relaxed local friend strolling together. Natural pacing, crisp pronunciation."
-                if is_en
-                else "像老朋友并肩散步聊天一样自然松弛，语速适中略轻快，中文地名与专有名词连贯清晰不断字。"
-            )
-            base = settings.voice_mimo_base_url.rstrip("/")
-            client = _get_http_client()
-            for api_key in mimo_keys:
-                try:
-                    resp = await client.post(
-                        f"{base}/chat/completions",
-                        headers={
-                            "Authorization": f"Bearer {api_key}",
-                            "Content-Type": "application/json",
-                            "User-Agent": "Mozilla/5.0",
-                        },
-                        json={
-                            "model": settings.voice_mimo_tts_model,
-                            "messages": [
-                                {"role": "user", "content": style_hint},
-                                {"role": "assistant", "content": cleaned},
-                            ],
-                            "audio": {"format": "mp3", "voice": mimo_voice},
-                        },
-                        timeout=25.0,
-                    )
-                    if resp.status_code < 400:
-                        aud = resp.json().get("choices", [{}])[0].get("message", {}).get("audio") or {}
-                        b64 = aud.get("data") or ""
-                        if b64:
-                            return base64.b64decode(b64), "audio/mpeg"
-                    logger.warning("MiMo TTS HTTP %s: %s", resp.status_code, resp.text[:160])
-                except Exception as exc:  # noqa: BLE001
-                    logger.warning("MiMo TTS error: %s", exc)
-        target_voice = settings.voice_default_tts_voice
+def _tts_timeout() -> float:
+    return max(1.0, float(getattr(settings, "voice_tts_timeout_s", 5.0) or 5.0))
 
-    # 2. 硅基流动 CosyVoice2
-    if (
-        target_voice.startswith("FunAudioLLM/")
-        and settings.voice_siliconflow_base_url
-        and settings.voice_siliconflow_api_key
-    ):
+
+def _tts_httpx_timeout(timeout_s: float) -> httpx.Timeout:
+    conn = min(timeout_s, max(0.5, float(getattr(settings, "voice_tts_connect_timeout_s", 3.0) or 3.0)))
+    return httpx.Timeout(timeout_s, connect=conn)
+
+
+def _is_english_voice(voice_name: str) -> bool:
+    v = (voice_name or "").lower()
+    return v.startswith("en-") or v in ("mimo:chloe", "mimo:mia", "mimo:milo", "mimo:dean")
+
+
+async def _call_mimo_tts(cleaned: str, mimo_voice: str, timeout_s: float) -> bytes | None:
+    """调用小米 MiMo 2.5 TTS（带单次快速超时与最多 2 把 Key 容错，避免串行长等）。"""
+    mimo_keys = _next_mimo_keys()
+    if not mimo_keys:
+        return None
+    is_en = mimo_voice in ("Chloe", "Mia", "Milo", "Dean")
+    style_hint = (
+        "Speak like a warm, relaxed local friend strolling together. Natural pacing, crisp pronunciation."
+        if is_en
+        else "像老朋友并肩散步聊天一样自然松弛，语速适中略轻快，中文地名与专有名词连贯清晰不断字。"
+    )
+    base = settings.voice_mimo_base_url.rstrip("/")
+    client = _get_http_client()
+    req_timeout = _tts_httpx_timeout(timeout_s)
+    for api_key in mimo_keys[:2]:
         try:
-            model_id = target_voice.split(":", 1)[0]
-            base = settings.voice_siliconflow_base_url.rstrip("/")
-            client = _get_http_client()
             resp = await client.post(
-                f"{base}/audio/speech",
+                f"{base}/chat/completions",
                 headers={
-                    "Authorization": f"Bearer {settings.voice_siliconflow_api_key}",
+                    "Authorization": f"Bearer {api_key}",
                     "Content-Type": "application/json",
                     "User-Agent": "Mozilla/5.0",
                 },
                 json={
-                    "model": model_id,
-                    "voice": target_voice,
-                    "input": cleaned,
-                    "response_format": "mp3",
+                    "model": settings.voice_mimo_tts_model,
+                    "messages": [
+                        {"role": "user", "content": style_hint},
+                        {"role": "assistant", "content": cleaned},
+                    ],
+                    "audio": {"format": "mp3", "voice": mimo_voice},
                 },
-                timeout=25.0,
+                timeout=req_timeout,
             )
-            if resp.status_code < 400 and resp.content:
-                return resp.content, "audio/mpeg"
-            logger.warning("CosyVoice2 TTS HTTP %s: %s", resp.status_code, resp.text[:160])
+            if resp.status_code < 400:
+                aud = resp.json().get("choices", [{}])[0].get("message", {}).get("audio") or {}
+                b64 = aud.get("data") or ""
+                if b64:
+                    return base64.b64decode(b64)
+            logger.warning("MiMo TTS HTTP %s: %s", resp.status_code, resp.text[:160])
         except Exception as exc:  # noqa: BLE001
-            logger.warning("CosyVoice2 TTS error: %s", exc)
-        target_voice = settings.voice_default_tts_voice
+            logger.warning("MiMo TTS error (timeout=%.1fs): %s", timeout_s, exc)
+    return None
 
-    # 3. 免费 edge-tts 兜底
+
+async def _call_cosyvoice_tts(cleaned: str, cosy_voice: str, timeout_s: float) -> bytes | None:
+    """调用硅基流动 CosyVoice2 TTS（带单次快速超时）。"""
+    if not (settings.voice_siliconflow_base_url and settings.voice_siliconflow_api_key):
+        return None
+    try:
+        model_id = cosy_voice.split(":", 1)[0]
+        base = settings.voice_siliconflow_base_url.rstrip("/")
+        client = _get_http_client()
+        resp = await client.post(
+            f"{base}/audio/speech",
+            headers={
+                "Authorization": f"Bearer {settings.voice_siliconflow_api_key}",
+                "Content-Type": "application/json",
+                "User-Agent": "Mozilla/5.0",
+            },
+            json={
+                "model": model_id,
+                "voice": cosy_voice,
+                "input": cleaned,
+                "response_format": "mp3",
+            },
+            timeout=_tts_httpx_timeout(timeout_s),
+        )
+        if resp.status_code < 400 and resp.content:
+            return resp.content
+        logger.warning("CosyVoice2 TTS HTTP %s: %s", resp.status_code, resp.text[:160])
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("CosyVoice2 TTS error (timeout=%.1fs): %s", timeout_s, exc)
+    return None
+
+
+async def _call_edge_tts(cleaned: str, edge_voice: str, rate: str, timeout_s: float) -> bytes | None:
+    """调用免费 edge-tts，严格限制单次流式超时，防止微软 WebSocket 偶发挂起 15s+。"""
     try:
         import edge_tts  # type: ignore[import-untyped]
-    except ImportError as exc:
-        raise VoiceError("未安装 edge-tts 依赖(请安装 edge-tts 或配置 MiMo/SiliconFlow TTS 通道)") from exc
+    except ImportError:
+        return None
 
-    try:
-        comm = edge_tts.Communicate(text=cleaned, voice=target_voice, rate=rate)
+    async def _collect() -> bytes:
+        comm = edge_tts.Communicate(text=cleaned, voice=edge_voice, rate=rate)
         buf = io.BytesIO()
         async for chunk in comm.stream():
             if chunk.get("type") == "audio":
                 buf.write(chunk["data"])
-        audio_bytes = buf.getvalue()
-        if not audio_bytes:
-            raise VoiceError("edge-tts 未返回音频数据")
-        return audio_bytes, "audio/mpeg"
-    except VoiceError:
-        raise
+        return buf.getvalue()
+
+    try:
+        audio_bytes = await asyncio.wait_for(_collect(), timeout=timeout_s)
+        if audio_bytes:
+            return audio_bytes
+        logger.warning("edge-tts returned empty audio for voice=%s", edge_voice)
+    except TimeoutError:
+        logger.warning("edge-tts timed out after %.1fs (voice=%s)", timeout_s, edge_voice)
     except Exception as exc:  # noqa: BLE001
-        raise VoiceError(f"语音合成失败: {exc}") from exc
+        logger.warning("edge-tts error (voice=%s): %s", edge_voice, exc)
+    return None
+
+
+async def _synthesize_single_chunk(cleaned: str, target_voice: str, rate: str) -> tuple[bytes, str]:
+    """多引擎双向快速容灾 TTS：单引擎超时立即切换下一引擎，防止单点抖动拖垮体验。"""
+    timeout_s = _tts_timeout()
+    is_en = _is_english_voice(target_voice)
+    fallback_edge_voice = "en-US-JennyNeural" if is_en else settings.voice_default_tts_voice
+    fallback_mimo_voice = "Chloe" if is_en else "冰糖"
+
+    # 1. 指定小米 MiMo 2.5 TTS -> 失败快速降级 edge-tts -> CosyVoice2
+    if target_voice.startswith("mimo:"):
+        mimo_voice = target_voice.split(":", 1)[1] or "mimo_default"
+        audio = await _call_mimo_tts(cleaned, mimo_voice, timeout_s)
+        if audio:
+            return audio, "audio/mpeg"
+        audio = await _call_edge_tts(cleaned, fallback_edge_voice, rate, timeout_s)
+        if audio:
+            return audio, "audio/mpeg"
+        audio = await _call_cosyvoice_tts(cleaned, "FunAudioLLM/CosyVoice2-0.5B:alex", timeout_s)
+        if audio:
+            return audio, "audio/mpeg"
+        raise VoiceError("语音合成失败: MiMo 与备用引擎均不可用")
+
+    # 2. 指定硅基流动 CosyVoice2 -> 失败快速降级 edge-tts -> MiMo
+    if target_voice.startswith("FunAudioLLM/"):
+        audio = await _call_cosyvoice_tts(cleaned, target_voice, timeout_s)
+        if audio:
+            return audio, "audio/mpeg"
+        audio = await _call_edge_tts(cleaned, fallback_edge_voice, rate, timeout_s)
+        if audio:
+            return audio, "audio/mpeg"
+        audio = await _call_mimo_tts(cleaned, fallback_mimo_voice, timeout_s)
+        if audio:
+            return audio, "audio/mpeg"
+        raise VoiceError("语音合成失败: CosyVoice2 与备用引擎均不可用")
+
+    # 3. 默认 / 按 lang 映射的 edge-tts 音色 -> 超时或异常时反向容灾到 MiMo / CosyVoice2
+    audio = await _call_edge_tts(cleaned, target_voice, rate, timeout_s)
+    if audio:
+        return audio, "audio/mpeg"
+    audio = await _call_mimo_tts(cleaned, fallback_mimo_voice, timeout_s)
+    if audio:
+        return audio, "audio/mpeg"
+    audio = await _call_cosyvoice_tts(cleaned, "FunAudioLLM/CosyVoice2-0.5B:alex", timeout_s)
+    if audio:
+        return audio, "audio/mpeg"
+    raise VoiceError("语音合成失败: 所有 TTS 引擎均超时或不可用")
 
 
 async def synthesize_speech_cached(
@@ -472,7 +539,7 @@ async def synthesize_speech_cached(
     speed: float | None = None,
     use_cache: bool = True,
 ) -> tuple[bytes, str, bool, Path]:
-    """带内容哈希缓存、口音映射(en-GB/en-US/zh-CN)与长文分段拼接的统一 TTS。
+    """带内容哈希缓存、并发去重(singleflight)、口音映射与长文分段拼接的统一 TTS。
 
     返回 (audio_bytes, media_type, cache_hit, cache_path)。
     """
@@ -495,19 +562,45 @@ async def synthesize_speech_cached(
     if use_cache and cache_path.exists() and cache_path.stat().st_size > 0:
         return cache_path.read_bytes(), "audio/mpeg", True, cache_path
 
-    chunks = _split_tts_chunks(cleaned, max_len=800)
-    parts: list[bytes] = []
-    media_type = "audio/mpeg"
-    for part_text in chunks:
-        audio_bytes, media_type = await _synthesize_single_chunk(part_text, target_voice, effective_rate)
-        parts.append(audio_bytes)
-    merged = b"".join(parts)
-    if use_cache and merged:
-        try:
-            cache_path.write_bytes(merged)
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("写入 TTS 缓存失败: %s", exc)
-    return merged, media_type, False, cache_path
+    # 同文本并发去重(singleflight): 防止用户连点两次击穿缓存、重复打上游 TTS
+    cache_key = str(cache_path)
+    if use_cache:
+        existing = _INFLIGHT_TTS.get(cache_key)
+        if existing is not None:
+            audio_bytes, media_type, path = await asyncio.shield(existing)
+            return audio_bytes, media_type, True, path
+
+    loop = asyncio.get_running_loop()
+    fut: asyncio.Future[tuple[bytes, str, Path]] | None = None
+    if use_cache:
+        fut = loop.create_future()
+        _INFLIGHT_TTS[cache_key] = fut
+
+    try:
+        chunks = _split_tts_chunks(cleaned, max_len=800)
+        parts: list[bytes] = []
+        media_type = "audio/mpeg"
+        for part_text in chunks:
+            audio_bytes, media_type = await _synthesize_single_chunk(part_text, target_voice, effective_rate)
+            parts.append(audio_bytes)
+        merged = b"".join(parts)
+        if use_cache and merged:
+            try:
+                cache_path.write_bytes(merged)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("写入 TTS 缓存失败: %s", exc)
+        if fut is not None and not fut.done():
+            fut.set_result((merged, media_type, cache_path))
+        return merged, media_type, False, cache_path
+    except Exception as exc:
+        if fut is not None and not fut.done():
+            fut.set_exception(exc)
+            # 防止无等待者时 asyncio 打印 "Future exception was never retrieved"
+            fut.exception()
+        raise
+    finally:
+        if use_cache and _INFLIGHT_TTS.get(cache_key) is fut:
+            _INFLIGHT_TTS.pop(cache_key, None)
 
 
 async def synthesize_speech(

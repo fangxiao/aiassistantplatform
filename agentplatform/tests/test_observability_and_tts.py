@@ -194,6 +194,88 @@ class TestUnifiedTtsCacheAndLongText:
         finally:
             app.dependency_overrides.pop(get_current_user, None)
 
+    async def test_edge_tts_timeout_fast_failover_to_mimo(self, monkeypatch) -> None:
+        import asyncio
+        import sys
+        import time
+
+        class _SlowComm:
+            def __init__(self, **_kwargs):
+                pass
+
+            async def stream(self):
+                await asyncio.sleep(3.0)
+                yield {"type": "audio", "data": b"TOO-LATE"}
+
+        monkeypatch.setitem(sys.modules, "edge_tts", SimpleNamespace(Communicate=_SlowComm))
+        monkeypatch.setattr(voice_service, "_tts_timeout", lambda: 0.05)
+
+        mimo_calls: list[tuple[str, str, float]] = []
+
+        async def _fake_mimo(cleaned: str, mimo_voice: str, timeout_s: float) -> bytes | None:
+            mimo_calls.append((cleaned, mimo_voice, timeout_s))
+            return b"MIMO-FALLBACK-MP3"
+
+        monkeypatch.setattr(voice_service, "_call_mimo_tts", _fake_mimo)
+
+        t0 = time.monotonic()
+        audio, media_type = await voice_service._synthesize_single_chunk(
+            "Hello world", "en-GB-SoniaNeural", "+0%"
+        )
+        elapsed = time.monotonic() - t0
+        assert audio == b"MIMO-FALLBACK-MP3"
+        assert media_type == "audio/mpeg"
+        assert mimo_calls == [("Hello world", "Chloe", 0.05)]
+        assert elapsed < 0.5
+
+    async def test_mimo_tts_failover_to_edge_tts(self, monkeypatch) -> None:
+        async def _fake_mimo(_cleaned: str, _voice: str, _timeout: float) -> bytes | None:
+            return None
+
+        edge_calls: list[tuple[str, str, str]] = []
+
+        async def _fake_edge(cleaned: str, edge_voice: str, rate: str, _timeout: float) -> bytes | None:
+            edge_calls.append((cleaned, edge_voice, rate))
+            return b"EDGE-FALLBACK-MP3"
+
+        monkeypatch.setattr(voice_service, "_call_mimo_tts", _fake_mimo)
+        monkeypatch.setattr(voice_service, "_call_edge_tts", _fake_edge)
+
+        audio, media_type = await voice_service._synthesize_single_chunk(
+            "你好世界", "mimo:冰糖", "+7%"
+        )
+        assert audio == b"EDGE-FALLBACK-MP3"
+        assert media_type == "audio/mpeg"
+        assert edge_calls == [("你好世界", settings.voice_default_tts_voice, "+7%")]
+
+    async def test_tts_concurrent_singleflight_dedup(self, monkeypatch, tmp_path: Path) -> None:
+        import asyncio
+
+        calls = 0
+
+        async def _slow_single(_text: str, _voice: str, _rate: str) -> tuple[bytes, str]:
+            nonlocal calls
+            calls += 1
+            await asyncio.sleep(0.05)
+            return b"SINGLEFLIGHT-MP3", "audio/mpeg"
+
+        monkeypatch.setattr(voice_service, "_synthesize_single_chunk", _slow_single)
+        monkeypatch.setattr(
+            voice_service,
+            "_tts_cache_path",
+            lambda cleaned, voice, rate: tmp_path / f"sf_{abs(hash((cleaned, voice, rate)))}.mp3",
+        )
+
+        res1, res2, res3 = await asyncio.gather(
+            voice_service.synthesize_speech_cached("concurrent test", lang="en-GB"),
+            voice_service.synthesize_speech_cached("concurrent test", lang="en-GB"),
+            voice_service.synthesize_speech_cached("concurrent test", lang="en-GB"),
+        )
+        assert calls == 1
+        assert res1[0] == res2[0] == res3[0] == b"SINGLEFLIGHT-MP3"
+        assert [res1[2], res2[2], res3[2]].count(False) == 1
+        assert [res1[2], res2[2], res3[2]].count(True) == 2
+
 
 @pytest.mark.asyncio
 class TestKbClipReplaceExisting:

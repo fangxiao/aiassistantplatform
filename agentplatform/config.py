@@ -265,6 +265,8 @@ class Settings(BaseSettings):
     voice_groq_proxy: str = ""
     voice_asr_priority: str = "fast"  # fast (SenseVoice/Groq 优先, MiMo 兜底) | mimo (MiMo 优先)
     voice_default_tts_voice: str = "zh-CN-XiaoyiNeural"
+    voice_tts_timeout_s: float = 5.0  # 单引擎 TTS 超时(秒): 压低以快速 failover, 避免朗读卡顿 15s+
+    voice_tts_connect_timeout_s: float = 3.0
 
     # 公开免登录应用发布模式限流(assistant_access,反哺清单 P0-2)
     public_app_rate_limit_per_min: int = 20
