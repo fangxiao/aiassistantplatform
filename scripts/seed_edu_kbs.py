@@ -447,7 +447,7 @@ async def seed_all() -> dict[str, str]:
                     )
                 )
                 if existing_doc is not None and existing_doc.status == KbDocumentStatus.ready:
-                    print(f"  [SKIP DOC] {filename} (already ready, chunks={existing_doc.chunk_count})")
+                    print(f"  [SKIP DOC] {filename} (already ready)")
                     continue
                 if existing_doc is not None:
                     await soft_delete_document(db, kb, existing_doc, admin)
@@ -466,8 +466,9 @@ async def seed_all() -> dict[str, str]:
                 await process_document(db, doc.id)
                 await db.commit()
                 await db.refresh(doc)
+                await db.refresh(kb)
                 print(
-                    f"  [INDEXED ] {filename} status={doc.status.value} chunks={doc.chunk_count}"
+                    f"  [INDEXED ] {filename} status={doc.status.value} kb_chunks={kb.chunk_count}"
                 )
 
         # 合并写入 student 热配置 edition_kb_map（保留既有 model_overrides 等字段）
