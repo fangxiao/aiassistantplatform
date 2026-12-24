@@ -145,6 +145,8 @@ X-Request-Id: <调用方链路追踪ID，可选，缺失则平台自动生成并
 - **中文口语地点智能检索**：`POST /api/geo/search`
   - 入参：`{ "place": "地名/谐音", "keyword": "咖啡/热干面", "intent": "food | scenic | place", "lat": 39.9, "lng": 116.4, "city": "北京", "session_key": "default" }`
   - 特性：内置高德 `inputtips` 谐音地名纠偏（返回 `resolved_anchor`）、两段式地标+周边检索与多轮会话地理锚点记忆。
+- **轻量 IP 省市预猜（免登录/零弹窗）**：`GET /api/geo/ip`（可选 `?ip=114.247.50.2`，缺省自动读取 `CF-Connecting-IP` / `X-Forwarded-For`）
+  - 出参：`{ "ok": true, "ip": "...", "province": "北京市", "city": "北京市", "adcode": "110000", "region": "北京市", "latency_ms": 65 }`；私网或境外 IP 平滑返回 `ok: false` 不抛错，适合注册页/初始化静默预填省市。
 
 ---
 

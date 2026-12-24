@@ -16,7 +16,8 @@ import pytest
 from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from agentplatform.api import assistant_access, diagnostics, kb as kb_api
+from agentplatform.api import assistant_access, diagnostics
+from agentplatform.api import kb as kb_api
 from agentplatform.config import settings
 from agentplatform.core.agent.loop import AgentEvent
 from agentplatform.core.plugin.model import Plugin, PluginReviewStatus
@@ -334,3 +335,69 @@ async def test_geo_tools_wgs84_inputtips_and_session_anchor(monkeypatch: pytest.
     assert smart["resolved_anchor"] == "浦乐汇"
     assert smart["pois"][0]["name"] == "老字号面馆"
     assert get_session_anchor("s-geo-2")["name"] == "浦乐汇"
+
+
+async def test_geo_ip_endpoint_amap_and_graceful_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
+    """GET /api/geo/ip 免登录复用高德 v3/ip：公网 IPv4 返回省市，内网/境外平滑降级 ok=False。"""
+    from types import SimpleNamespace
+
+    from agentplatform.api.geo import geo_ip_api
+
+    monkeypatch.setattr(settings, "amap_key", "fake-amap-key")
+
+    class _FakeSession:
+        async def commit(self) -> None:
+            return None
+
+    async def _noop_guard(_session, _app_id):
+        return None
+
+    monkeypatch.setattr("agentplatform.api.geo.enforce_app_guard", _noop_guard)
+    monkeypatch.setattr("agentplatform.api.geo.record_server_event_bg", lambda **kw: None)
+
+    class _FakeAmapIpClient:
+        def __init__(self, *a, **kw):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def get(self, url, params=None):
+            assert "v3/ip" in url
+            if (params or {}).get("ip") == "114.247.50.2":
+                return _FakeResp(
+                    200,
+                    {"status": "1", "province": "北京市", "city": "北京市", "adcode": "110000"},
+                )
+            return _FakeResp(
+                200,
+                {"status": "1", "province": [], "city": [], "adcode": []},
+            )
+
+    monkeypatch.setattr(httpx, "AsyncClient", _FakeAmapIpClient)
+
+    req_bj = SimpleNamespace(
+        headers={"cf-connecting-ip": "114.247.50.2"},
+        client=SimpleNamespace(host="127.0.0.1"),
+    )
+    res_bj = await geo_ip_api(req_bj, ip=None, session=_FakeSession(), user=None)
+    assert res_bj["ok"] is True
+    assert res_bj["province"] == "北京市"
+    assert res_bj["city"] == "北京市"
+    assert res_bj["region"] == "北京市"
+    assert res_bj["adcode"] == "110000"
+
+    # 私网 IP 直接平滑降级不打上游
+    req_priv = SimpleNamespace(headers={}, client=SimpleNamespace(host="127.0.0.1"))
+    res_priv = await geo_ip_api(req_priv, ip=None, session=_FakeSession(), user=None)
+    assert res_priv["ok"] is False
+    assert res_priv["reason"] == "non_public_ipv4"
+
+    # 境外 IP 高德返回空数组 [] 时不崩溃
+    res_foreign = await geo_ip_api(req_priv, ip="8.8.8.8", session=_FakeSession(), user=None)
+    assert res_foreign["ok"] is False
+    assert res_foreign["province"] == ""
+    assert res_foreign["city"] == ""
