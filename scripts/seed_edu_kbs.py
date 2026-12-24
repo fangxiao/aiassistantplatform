@@ -18,7 +18,7 @@ from agentplatform.core.auth.model import User, UserRole
 from agentplatform.core.db.engine import SessionLocal
 from agentplatform.core.kb.model import KbDocument, KbDocumentStatus, KbVisibility, KnowledgeBase
 from agentplatform.core.kb.pipeline import process_document
-from agentplatform.core.kb.service import add_document_from_text, create_kb, delete_document
+from agentplatform.core.kb.service import add_document_from_text, create_kb, soft_delete_document
 from agentplatform.core.ops.service import get_app_config, upsert_app_config
 from sqlalchemy import select
 
@@ -450,7 +450,7 @@ async def seed_all() -> dict[str, str]:
                     print(f"  [SKIP DOC] {filename} (already ready, chunks={existing_doc.chunk_count})")
                     continue
                 if existing_doc is not None:
-                    await delete_document(db, kb, existing_doc, admin)
+                    await soft_delete_document(db, kb, existing_doc, admin)
                     await db.flush()
 
                 doc = await add_document_from_text(
