@@ -938,6 +938,33 @@ export default function DeveloperPage() {
                 </p>
               </div>
 
+              <div className="rounded-xl border border-indigo-200 bg-indigo-50/70 p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                <div className="space-y-0.5">
+                  <p className="text-xs font-bold text-indigo-900">📖 开放平台在线接入指南（免登录）</p>
+                  <p className="text-[11px] text-indigo-800/80">
+                    涵盖统一账号中心（账号名/邮箱）、LLM、语音、图像、文件、知识库、地理 LBS 与埋点 SDK。
+                  </p>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <a
+                    href="https://ai-api.ailearning.top/api/specs/integration-guide"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="rounded-lg bg-indigo-600 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-indigo-700"
+                  >
+                    打开在线文档
+                  </a>
+                  <a
+                    href="https://ai-api.ailearning.top/api/specs/integration-guide?format=md"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="rounded-lg border border-indigo-300 bg-white px-3 py-1.5 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-50"
+                  >
+                    纯 Markdown
+                  </a>
+                </div>
+              </div>
+
               <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                 <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-1.5">
                   <p className="text-[11px] font-bold text-slate-700">API / CLI</p>

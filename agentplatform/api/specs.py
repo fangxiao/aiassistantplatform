@@ -91,6 +91,135 @@ async def deployed_revision() -> dict:
     return {"rev": _deployed_rev()}
 
 
+def _render_guide_html(md_text: str, rev: str) -> str:
+    """将 Markdown 接入文档渲染为清爽的零依赖单页 HTML(含一键复制纯 MD 链接)。"""
+    import html
+
+    escaped = html.escape(md_text)
+    return f"""<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>墨枢 AgentPlatform 开放平台接入指南</title>
+<style>
+  :root {{ --bg: #f8fafc; --card: #ffffff; --ink: #0f172a; --muted: #475569; --line: #e2e8f0; --accent: #2563eb; }}
+  * {{ box-sizing: border-box; }}
+  body {{ margin: 0; background: var(--bg); color: var(--ink); font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; line-height: 1.7; }}
+  .topbar {{ position: sticky; top: 0; background: rgba(255,255,255,0.92); backdrop-filter: blur(8px); border-bottom: 1px solid var(--line); padding: 12px 20px; display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }}
+  .brand {{ font-weight: 700; font-size: 15px; }}
+  .meta {{ display: flex; align-items: center; gap: 10px; font-size: 13px; color: var(--muted); }}
+  .btn {{ display: inline-block; padding: 5px 11px; border: 1px solid var(--line); border-radius: 6px; color: var(--ink); text-decoration: none; background: #fff; font-size: 12px; }}
+  .btn:hover {{ border-color: var(--accent); color: var(--accent); }}
+  main {{ max-width: 920px; margin: 24px auto 48px; padding: 0 16px; }}
+  article {{ background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 28px 32px; box-shadow: 0 1px 2px rgba(15,23,42,0.04); }}
+  pre.doc {{ white-space: pre-wrap; word-break: break-word; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "PingFang SC", monospace; font-size: 13.5px; line-height: 1.75; margin: 0; color: #1e293b; }}
+  h1, h2, h3 {{ color: #0f172a; line-height: 1.35; margin: 1.4em 0 0.5em; }}
+  h1 {{ margin-top: 0; font-size: 24px; border-bottom: 1px solid var(--line); padding-bottom: 12px; }}
+  h2 {{ font-size: 18px; border-bottom: 1px solid #f1f5f9; padding-bottom: 6px; }}
+  h3 {{ font-size: 15px; }}
+  p {{ margin: 0.6em 0; color: #1e293b; }}
+  ul, ol {{ margin: 0.5em 0 0.5em 1.4em; padding: 0; }}
+  li {{ margin: 0.25em 0; }}
+  blockquote {{ margin: 0.8em 0; padding: 10px 14px; border-left: 3px solid var(--accent); background: #eff6ff; color: #1e3a8a; border-radius: 0 6px 6px 0; }}
+  code {{ background: #f1f5f9; padding: 1px 5px; border-radius: 4px; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 0.9em; }}
+  pre.code {{ background: #0f172a; color: #e2e8f0; padding: 14px 16px; border-radius: 8px; overflow-x: auto; font-size: 12.5px; line-height: 1.6; }}
+  pre.code code {{ background: none; padding: 0; color: inherit; }}
+  table {{ width: 100%; border-collapse: collapse; margin: 1em 0; font-size: 13px; }}
+  th, td {{ border: 1px solid var(--line); padding: 8px 10px; text-align: left; vertical-align: top; }}
+  th {{ background: #f8fafc; font-weight: 600; }}
+  hr {{ border: none; border-top: 1px solid var(--line); margin: 1.6em 0; }}
+  @media (max-width: 640px) {{ article {{ padding: 18px 16px; }} }}
+</style>
+</head>
+<body>
+  <div class="topbar">
+    <div class="brand">墨枢 AgentPlatform · 开放平台接入指南</div>
+    <div class="meta">
+      <span>rev: <code>{html.escape(rev)}</code></span>
+      <a class="btn" href="?format=md" target="_blank">纯 Markdown</a>
+      <a class="btn" href="/docs" target="_blank">OpenAPI Swagger</a>
+    </div>
+  </div>
+  <main>
+    <article id="content"><pre class="doc">{escaped}</pre></article>
+  </main>
+  <script id="raw-md" type="text/plain">{escaped}</script>
+  <script>
+  (function () {{
+    var src = document.getElementById("raw-md").textContent || "";
+    function esc(s) {{ return s.replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;"); }}
+    function inline(s) {{
+      return esc(s)
+        .replace(/`([^`]+)`/g, "<code>$1</code>")
+        .replace(/\\*\\*([^*]+)\\*\\*/g, "<strong>$1</strong>")
+        .replace(/\\[([^\\]]+)\\]\\((https?:\\/\\/[^\\)]+)\\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
+    }}
+    var lines = src.split(/\\r?\\n/), out = [], inCode = false, codeBuf = [], inUl = false, inTable = false, tableRows = [];
+    function flushUl() {{ if (inUl) {{ out.push("</ul>"); inUl = false; }} }}
+    function flushTable() {{
+      if (!inTable) return;
+      var html = "<table>";
+      tableRows.forEach(function (r, idx) {{
+        var cells = r.replace(/^\\||\\|$/g, "").split("|").map(function (c) {{ return c.trim(); }});
+        if (idx === 1 && cells.every(function (c) {{ return /^:?-{{3,}}:?$/.test(c); }})) return;
+        var tag = idx === 0 ? "th" : "td";
+        html += "<tr>" + cells.map(function (c) {{ return "<" + tag + ">" + inline(c) + "</" + tag + ">"; }}).join("") + "</tr>";
+      }});
+      out.push(html + "</table>");
+      inTable = false; tableRows = [];
+    }}
+    for (var i = 0; i < lines.length; i++) {{
+      var l = lines[i];
+      if (/^```/.test(l)) {{
+        flushUl(); flushTable();
+        if (!inCode) {{ inCode = true; codeBuf = []; }}
+        else {{ out.push('<pre class="code"><code>' + esc(codeBuf.join("\\n")) + "</code></pre>"); inCode = false; }}
+        continue;
+      }}
+      if (inCode) {{ codeBuf.push(l); continue; }}
+      if (/^\\|.*\\|$/.test(l.trim())) {{ flushUl(); inTable = true; tableRows.push(l.trim()); continue; }}
+      else {{ flushTable(); }}
+      if (!l.trim()) {{ flushUl(); continue; }}
+      if (/^---+$/.test(l.trim())) {{ flushUl(); out.push("<hr />"); continue; }}
+      var h = l.match(/^(#{{1,3}})\\s+(.*)$/);
+      if (h) {{ flushUl(); var lv = h[1].length; out.push("<h" + lv + ">" + inline(h[2]) + "</h" + lv + ">"); continue; }}
+      if (/^>\\s?/.test(l)) {{ flushUl(); out.push("<blockquote>" + inline(l.replace(/^>\\s?/, "")) + "</blockquote>"); continue; }}
+      var li = l.match(/^\\s*[-*]\\s+(.*)$/);
+      if (li) {{ if (!inUl) {{ out.push("<ul>"); inUl = true; }} out.push("<li>" + inline(li[1]) + "</li>"); continue; }}
+      var ol = l.match(/^\\s*\\d+\\.\\s+(.*)$/);
+      if (ol) {{ if (!inUl) {{ out.push("<ul>"); inUl = true; }} out.push("<li>" + inline(ol[1]) + "</li>"); continue; }}
+      flushUl();
+      out.push("<p>" + inline(l) + "</p>");
+    }}
+    flushUl(); flushTable();
+    document.getElementById("content").innerHTML = out.join("\\n");
+  }})();
+  </script>
+</body>
+</html>"""
+
+
+@router.get("/integration-guide")
+async def get_integration_guide(format: str = "html") -> Response:
+    """开放平台接入指南(免登录):默认返回清爽 HTML 阅读页,format=md 返回纯 Markdown。"""
+    guide_file = Path(__file__).resolve().parent.parent.parent / "docs" / "PUBLIC_INTEGRATION_GUIDE.md"
+    if not guide_file.exists():
+        return Response(content="Integration guide not found", status_code=404, media_type="text/plain")
+    content = guide_file.read_text(encoding="utf-8")
+    if format.lower() in ("md", "markdown", "raw"):
+        return Response(
+            content=content,
+            media_type="text/markdown; charset=utf-8",
+            headers={"Cache-Control": "no-store"},
+        )
+    return Response(
+        content=_render_guide_html(content, _deployed_rev()),
+        media_type="text/html; charset=utf-8",
+        headers={"Cache-Control": "no-store"},
+    )
+
+
 INSTALL_SH_TEMPLATE = """\
 #!/bin/sh
 # AgentPlatform CLI 一键安装(curl -fsSL {target}/api/specs/install.sh | sh)

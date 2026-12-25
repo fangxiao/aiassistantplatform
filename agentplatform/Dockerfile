@@ -28,6 +28,8 @@ COPY alembic.ini ./
 # 部署水位(20261016):deploy-cloud.sh 每次部署写入当前 commit,REVISION 随镜像进容器,
 # /api/specs/revision 供发布后版本戳比对(此前恒为 unknown,无法证明"云端=本地 HEAD")
 COPY REVISION ./
+# 对外开放平台接入指南(单源挂载,/api/specs/integration-guide 直接读取)
+COPY docs/PUBLIC_INTEGRATION_GUIDE.md ./docs/PUBLIC_INTEGRATION_GUIDE.md
 # wheels/(可选,本地构建提速):预下载的 linux aarch64 轮子,存在则离线装配,
 # 构建容器零网络依赖(20260930 colima VM 大文件传输极慢的绕行方案)。
 # 目录为空或缺失时回落网络安装。wheels/ 已 gitignore,不入库。
