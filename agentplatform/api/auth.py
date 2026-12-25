@@ -28,6 +28,8 @@ from agentplatform.core.auth.schemas import (
     LoginRequest,
     RegisterRequest,
     TokenOut,
+    UsernameLoginRequest,
+    UsernameRegisterRequest,
     UserOut,
 )
 from agentplatform.core.auth.service import authenticate, create_user
@@ -484,3 +486,145 @@ async def put_kb_mounts(
     db.add(user)
     await db.commit()
     return {"ok": True, "kb_ids": ids}
+
+
+# ── 账号名 + 密码认证(统一账号中心 SSO 扩展,复用 UserIdentity) ──
+
+_USERNAME_PROVIDER = "username"
+_USERNAME_EMAIL_DOMAIN = "local.ailearning.top"
+
+
+def _normalize_username(raw: str) -> str:
+    """规范化并校验账号名:小写,仅允许字母/数字/_/-/.,3~64位。"""
+    import re
+
+    name = raw.strip().lower()
+    if not re.fullmatch(r"[a-z0-9][a-z0-9_.-]{2,63}", name):
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "invalid_username",
+                "message": "账号名需为 3~64 位,以字母或数字开头,仅支持字母、数字、_、-、.",
+            },
+        )
+    return name
+
+
+@router.post("/username/register", response_model=UserOut, status_code=201)
+async def register_username(
+    payload: UsernameRegisterRequest,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+) -> User:
+    """账号名 + 密码注册;复用 UserIdentity(provider='username') 绑定主账号。
+
+    内部写入占位邮箱 <username>@local.ailearning.top,跳过邮箱域名白名单与
+    验证邮件闸门;role 固定为 user,不开放提权。
+    """
+    from sqlalchemy import select
+
+    from agentplatform.api.auth_ext import _client_ip, allow_ip_auth, allow_ip_register
+    from agentplatform.config import settings
+    from agentplatform.core.auth.oauth_model import UserIdentity
+
+    ip = _client_ip(request)
+    if not settings.e2e_no_ratelimit and (not allow_ip_auth(ip) or not allow_ip_register(ip)):
+        raise HTTPException(
+            status_code=429, detail={"code": "rate_limited", "message": "操作过于频繁,请稍后再试"}
+        )
+
+    username = _normalize_username(payload.username)
+    existing = await session.scalar(
+        select(UserIdentity).where(
+            UserIdentity.provider == _USERNAME_PROVIDER,
+            UserIdentity.provider_uid == username,
+        )
+    )
+    if existing is not None:
+        raise HTTPException(
+            status_code=409,
+            detail={"code": "username_exists", "message": "该账号名已注册"},
+        )
+
+    placeholder_email = f"{username}@{_USERNAME_EMAIL_DOMAIN}"
+    try:
+        user = await create_user(session, placeholder_email, payload.password, UserRole.user)
+    except AuthError as exc:
+        if exc.code == "email_exists":
+            raise HTTPException(
+                status_code=409,
+                detail={"code": "username_exists", "message": "该账号名已注册"},
+            ) from exc
+        raise _auth_error_to_http(exc) from exc
+
+    user.email_verified_at = datetime.now(UTC)
+    if payload.nickname and payload.nickname.strip():
+        user.nickname = payload.nickname.strip()
+    session.add(
+        UserIdentity(
+            user_id=user.id,
+            provider=_USERNAME_PROVIDER,
+            provider_uid=username,
+        )
+    )
+
+    from agentplatform.core.onboarding import seed_onboarding
+
+    await seed_onboarding(session, str(user.id))
+    await session.commit()
+    return user
+
+
+@router.post("/username/login", response_model=TokenOut)
+async def login_username(
+    payload: UsernameLoginRequest,
+    request: Request,
+    response: Response,
+    session: AsyncSession = Depends(get_session),
+) -> TokenOut:
+    """账号名 + 密码登录;签发与邮箱登录同一套 JWT + Refresh Cookie。"""
+    from sqlalchemy import select
+
+    from agentplatform.api.auth_ext import (
+        _client_ip,
+        account_locked,
+        allow_ip_auth,
+        clear_login_fail,
+        record_login_fail,
+    )
+    from agentplatform.config import settings
+    from agentplatform.core.auth.oauth_model import UserIdentity
+    from agentplatform.core.auth.service import verify_password
+
+    ip = _client_ip(request)
+    if not settings.e2e_no_ratelimit and not allow_ip_auth(ip):
+        raise HTTPException(
+            status_code=429, detail={"code": "rate_limited", "message": "尝试过于频繁,请 1 分钟后再试"}
+        )
+
+    username = payload.username.strip().lower()
+    lock_key = f"{_USERNAME_PROVIDER}:{username}"
+    if account_locked(lock_key):
+        raise HTTPException(
+            status_code=429, detail={"code": "account_locked", "message": "连续失败过多,账号锁定 15 分钟"}
+        )
+
+    identity = await session.scalar(
+        select(UserIdentity).where(
+            UserIdentity.provider == _USERNAME_PROVIDER,
+            UserIdentity.provider_uid == username,
+        )
+    )
+    user = await session.get(User, identity.user_id) if identity is not None else None
+    if (
+        user is None
+        or user.disabled_at is not None
+        or not verify_password(payload.password, user.password_hash)
+    ):
+        record_login_fail(lock_key)
+        raise HTTPException(
+            status_code=401,
+            detail={"code": "unauthorized", "message": "账号名或密码错误"},
+        )
+    clear_login_fail(lock_key)
+    return await issue_session(session, user, request, response)

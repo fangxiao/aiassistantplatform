@@ -27,6 +27,17 @@ class LoginRequest(BaseModel):
     web_base: str = ""  # M33:被拦补发时链接跟随访问环境
 
 
+class UsernameRegisterRequest(BaseModel):
+    username: str = Field(min_length=3, max_length=64)
+    password: str = Field(min_length=6)
+    nickname: str | None = Field(default=None, max_length=64)
+
+
+class UsernameLoginRequest(BaseModel):
+    username: str = Field(min_length=1, max_length=64)
+    password: str
+
+
 class UserOut(BaseModel):
     """用户对外视图(不含密码哈希)。"""
 
