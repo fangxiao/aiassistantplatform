@@ -175,7 +175,10 @@ async def _load_source_image(
         raw_path = parse_qs(parsed.query).get("path", [""])[0]
         if not raw_path:
             raise ValueError("签名图片 URL 缺少 path 参数")
-        target = Path(raw_path).resolve()
+        cand = Path(raw_path)
+        if not cand.is_absolute():
+            cand = Path.home() / ".agentplatform" / cand
+        target = cand.resolve()
         allowed_root = _uploads_dir().resolve()
         if target != allowed_root and allowed_root not in target.parents:
             raise ValueError("图片路径超出允许目录范围")
