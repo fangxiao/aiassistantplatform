@@ -2,7 +2,8 @@
 .git
 .claude
 .vscode
-docs
+docs/*
+!docs/PUBLIC_INTEGRATION_GUIDE.md
 web
 .venv
 **/__pycache__
