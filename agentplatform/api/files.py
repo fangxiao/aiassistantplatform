@@ -39,10 +39,25 @@ FILE_URL_SIG_TTL = 7 * 24 * 3600
 
 
 def sign_file_path(path: str, ttl: int = FILE_URL_SIG_TTL) -> str:
-    """为文件路径生成带签名的 /api/files/raw 相对 URL(免 Bearer 访问)。"""
+    """为文件路径生成带签名的 /api/files/raw 相对 URL(免 Bearer 访问)。
+
+    容器内数据根位于 /root/.agentplatform,若直接签名绝对路径会命中
+    _sensitive_path 的 ^/root/ 黑名单并返回 404(且泄露容器路径)。
+    故将 ~/.agentplatform/ 下的路径归一化为相对路径再签名。
+    """
+    raw = str(path)
+    try:
+        p = Path(raw)
+        if p.is_absolute():
+            data_root = (Path.home() / ".agentplatform").resolve()
+            resolved = p.resolve()
+            if data_root in resolved.parents:
+                raw = resolved.relative_to(data_root).as_posix()
+    except (OSError, ValueError):
+        pass
     exp = str(int(time.time()) + ttl)
-    sig = _file_sig(path, exp)
-    return f"/api/files/raw?{urlencode({'path': path, 'exp': exp, 'sig': sig})}"
+    sig = _file_sig(raw, exp)
+    return f"/api/files/raw?{urlencode({'path': raw, 'exp': exp, 'sig': sig})}"
 
 
 def _file_sig(path: str, exp: str) -> str:

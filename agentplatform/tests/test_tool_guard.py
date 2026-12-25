@@ -140,6 +140,18 @@ class TestFilesJailAndSecrets:
             except HTTPException as e:
                 assert e.status_code == 404
 
+    def test_sign_file_path_normalizes_data_root(self) -> None:
+        from pathlib import Path
+        from urllib.parse import parse_qs, urlparse
+
+        from agentplatform.api.files import _sensitive_path, sign_file_path
+
+        sample = Path.home() / ".agentplatform" / "tts_cache" / "demo.mp3"
+        url = sign_file_path(str(sample))
+        qs = parse_qs(urlparse(url).query)
+        assert qs["path"] == ["tts_cache/demo.mp3"]
+        assert not _sensitive_path(qs["path"][0])
+
     def test_endpoint_out_has_no_api_key(self) -> None:
         # M47-9:凭证零回显(设计 023 加密存储,输出模型无 key 字段)
         from agentplatform.core.llm.schemas import LlmEndpointOut
