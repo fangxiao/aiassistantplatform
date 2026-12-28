@@ -1,54 +1,60 @@
-# AgentPlatform (AI Assistant Platform)
+# 墨枢 · AgentPlatform (AI Assistant Platform)
 
-> 现代化、高可复用、全链路闭环的大模型智能体平台 (FastAPI + Next.js 14 + PostgreSQL + Redis)。
-> 支持 **Skill/Tool 细粒度注册复用**、**AI-Native 插件 SDK & CLI 工具链**、**22 种富交互组件 (ContentBlocks) 调度** 与 **端到端助手市场**。
+> 现代化、高可复用、全链路闭环的云原生 AI 应用底座与开放平台 (FastAPI + Next.js 14 + PostgreSQL `pgvector` + Redis)。
+> 上层应用统一通过标准接口调用 **身份、模型、Agent、语音（含声音克隆与个人音色库）、图像、知识库、文件、LBS 与运营中台**，同时内置 **Skill/Tool 细粒度注册复用**、**AI-Native 插件 SDK & CLI** 与 **22 种富交互组件 (ContentBlocks)**。
 
 ## 📜 开源与商用授权说明
 
-- **个人学习、非营利性研究与评估**:免费使用。
-- **企业内部部署、商业化产品或交付给第三方**:必须购买商业商用授权许可(**个人商业版 ¥899 / 企业买断版 ¥4,999**)。
-- **购买后获得**:官方商业授权协议书、私有高可用 Docker 生产镜像及后续更新。
+- **个人学习、非营利性研究与评估**：免费使用。
+- **企业内部部署、商业化产品或交付给第三方**：必须购买商业商用授权许可（**个人商业版 ¥899 / 企业买断版 ¥4,999**）。
+- **购买后获得**：官方商业授权协议书、私有高可用 Docker 生产镜像及后续更新。
 
-> 购买与授权咨询:请通过本仓库主页公布的联系方式(或提 Issue)联系作者。完整授权条款见 [LICENSE](./LICENSE)。
+> 购买与授权咨询：请通过本仓库主页公布的联系方式（或提 Issue）联系作者。完整授权条款见 [LICENSE](./LICENSE)。
 
 ---
 
-## 🌟 核心特色
+## 🌟 核心能力全景
 
-1. **第一特色 · 细粒度能力复用 (Skill & Tool Registry)**：
-   - 平台维护公共注册表，内置通用技能与工具（如 `pdf_parse`、`summarize`、`structured_output`）。
-   - 插件通过 `depends_on` 声明复合 SemVer 版本约束（`^`、`~`、`>=`），实现跨插件高效复用与组合。
-2. **第二特色 · AI-Native 插件 SDK 与 CLI 工具链**：
-   - 提供简洁优雅的 Python SDK（`@skill`、`@tool` 装饰器）。
-   - CLI 支持 `init` / `validate` / `dev` / `test` / `deploy` / `logs` 全套开发调试与一键部署。
-3. **第三特色 · 消息信封与 22 种富交互组件 (M7)**：
-   - 全面采用 `Message = {role, blocks[]}` 消息信封，替代传统简单纯文本。
-   - 内置 22 种 Renderer（Markdown、代码高亮带复制、可排序列结构表格、Card 容器、折叠面板、图片放大、附件、Mermaid 图表，以及 Form、Confirm、Select 等输入控件与回传链路）。
-   - 自动支持嵌套深度限制（$\le 3$）与优雅降级。
-4. **全套工作台与管理中心 (M8)**：
-   - **对话工作台 (`/`)**：集成折叠式历史会话抽屉、SSE 实时打字机流式输出、工具调用轨迹追踪。
-   - **助手广场 (`/assistants`)**：插件助手市场，支持实时检索、查看版本/模型/依赖标签，一键发起对话。
-   - **开发者管理中心 (`/developer`)**：插件清单查看、状态启停、安全卸载与 OpenAI 兼容大模型端点管理。
+### 1. 开放平台标准 API（一底座支撑多独立应用）
+- **统一账号中心**：邮箱 + 密码（含邀请码/域名白名单/邮箱验证）与轻量 **账号名 + 密码**（`/api/auth/username/{register,login}`，免邀请码与邮箱验证），底层统一映射到 `platform_user_id`；服务端代调使用专用 `PAT` + `X-App-Id` + `X-End-User-Id`。
+- **轻量大模型直通**：`POST /api/llm/complete`（支持 `text` / `json_object` / SSE 流式 / 图音多模态 / `fast`·`default`·`strong` 语义档位路由）。
+- **完整 Agent 对话**：原生会话 SSE（`POST /api/chat/sessions/{sid}/messages`）与 **OpenAI 兼容协议**（`GET /v1/models`、`POST /v1/chat/completions`）。
+- **结构化决策 (System 1)**：`POST /v1/decide`（低延迟分类与路由，降低主模型成本）。
+- **统一语音中台（ASR + TTS + 声音克隆 + 个人音色库 M55）**：
+  - `GET /api/voice/voices`（公开音色目录）、`POST /api/voice/asr`（多级容灾 + ffmpeg 16kHz WAV 转码）；
+  - `POST /api/voice/tts`（兼容 `/api/audio/tts`）：支持 MiMo 2.5 TTS → `edge-tts` → CosyVoice2 容灾、SHA256 内容哈希缓存、并发去重、万字分段与 `enforce_app_guard` 按 `X-App-Id` 限流；
+  - 支持 **MiMo 声音克隆**（`reference_audio` + 自然语言 `style` 控制语气/音调/语速）；
+  - **跨应用个人音色库**：`POST / GET / PATCH / DELETE /api/voice/profiles`（`user_voice_profiles` 表 + 16kHz 单声道 WAV 持久化、授权确认、单用户 5 个/5MB 上限、跨用户 404 隔离、删除同步物理删文件），`POST /api/voice/tts` 可直接传 `voice_profile_id`。
+- **统一图像生成与编辑**：`POST /api/images/generations`（文生图 + 多通道容灾）与 `POST /api/images/edits`（图生图 / 最多 4 变体批量编辑）。
+- **附件上传与签名访问**：`POST /api/files/upload`（≤ 10MB，图片/音频/文档），返回 HMAC-SHA256 签名的 `/api/files/raw?...` URL（免 Bearer，默认 7 天有效）。
+- **公共知识库与幂等同步**：`GET /v1/knowledge-bases`、`POST /v1/knowledge-bases/{kb_id}/documents`（支持 `replace_existing` 幂等重跑切片向量化）。
+- **统一地理 LBS**：`POST /api/geo/nearby`（WGS84→GCJ02 纠偏）、`POST /api/geo/search`（谐音纠偏 + 会话锚点记忆）、`GET /api/geo/ip`（免登录轻量省市预猜）。
+- **运营与稳定性中台**：零依赖埋点 SDK（`/api/analytics/sdk.js`）、统一反馈与 Bad Case 池（`POST /api/ops/feedback`）、按 `app_id` 热配置与 RPM/每日 Token 预算熔断（`/api/admin/ops/*`）、每日巡检与冷缓存清理。
+
+### 2. 平台核心特色（插件生态）
+1. **细粒度能力复用 (Skill & Tool Registry)**：平台维护公共注册表，插件通过 `depends_on` 声明复合 SemVer 约束实现跨插件复用。
+2. **AI-Native 插件 SDK & CLI**：Python `@skill` / `@tool` 装饰器 + CLI（`init` / `validate` / `dev` / `test` / `deploy` / `logs` / `update`）。
+3. **消息信封与 22 种富交互组件**：`Message = {role, blocks[]}` 统一信封，内置 22 种 Renderer（Markdown、代码、表格、Card、Mermaid、Form/Confirm/Select 等交互回传）及插件自定义 `plugin.*` 渲染器。
+4. **Harness 健壮性**：工具守卫（`tool_guard`）、payload 压缩卸载、自动续写、飞书渠道、端云协同 Browser Agent、定时唤醒 Agent。
 
 ---
 
 ## 🏗️ 架构概览
 
-```
-[Web 前端 (Next.js 14)]
-  ├─ 对话工作台 (/) ── SessionDrawer + BlockRenderer (22 种内置组件 + 降级兜底)
-  ├─ 助手广场 (/assistants) ── 浏览/搜索插件助手 -> 一键创建专属会话
-  ├─ 开发者中心 (/developer) ── 插件清单管理 + LLM 网关端点配置
-  └─ 交互回传 ── POST /api/chat/sessions/{sid}/blocks/{bid}/interact
-                    ↓
-[后端核心 (FastAPI + SQLAlchemy)]
-  ├─ LLM 网关 & 路由 ── OpenAI 兼容流式转发 + Key 加密存储 (Fernet)
-  ├─ 注册表服务 ── 平台内置/私有 Skill & Tool 复合版本约束解析
-  ├─ Agent 调度循环 ── 显式 Function Calling 编排 + 多轮自纠 + output_block
-  ├─ 交互与审计服务 ── 记录 interact_events 审计表并分发 Action
-  └─ 认证与安全 ── Bcrypt 密码哈希 + PyJWT Bearer 拦截
-                    ↓
-[存储层 (PostgreSQL 16 & Redis 7)]
+```text
+L6 上层应用生态
+ ├── 独立垂直应用（AI Learning Hub / 学生工作台 / AI 导游 / AI 造型 / BrowserAgent 白泽 / 绘本等）
+ └── 平台内插件生态（学习套件 / 公众号排版 / 穿搭顾问 / 定时助手 …）
+          ▲  统一 Bearer (PAT/JWT) · X-App-Id 归因 · 限流熔断
+L4-L3 墨枢 AgentPlatform (FastAPI + Next.js 14)
+ ├── 开放平台 API (/api/auth, /api/llm, /v1/chat/completions, /v1/decide, /api/voice, /api/images, /api/files, /api/geo, /api/ops)
+ ├── Agent 运行时 & 插件注册表 (Tool Guard / 压缩续写 / 22 种 ContentBlock / Skill & Tool SemVer 复用)
+ ├── 知识库 (pgvector) & 记忆 & 附件/个人音色库持久化 (~/.agentplatform/)
+ └── 运营中台 (行为埋点 SDK / 热配置 / Bad Case 池 / 每日巡检 / 飞书告警)
+          ▲
+L2 存储与上游模型
+ ├── PostgreSQL 16 (pgvector) + Redis 7
+ └── 统一模型网关 / 直连通道 (文本 / 多模态 / 图像 / 语音 ASR & TTS & VoiceClone / SearXNG / 高德 LBS)
 ```
 
 ---
@@ -62,7 +68,7 @@ docker compose up -d pg redis
 
 ### 2. 启动后端 API
 ```bash
-# 同步环境并执行数据库迁移
+# 同步环境并执行数据库迁移（迁移链保持单头）
 uv sync
 uv run alembic upgrade head
 
@@ -78,6 +84,12 @@ npm run dev
 ```
 打开浏览器访问 [http://localhost:3000](http://localhost:3000) 即可开始使用。
 
+### 4. 在线开放平台文档
+- 开放平台接入指南（浏览器阅读）：`https://ai-api.ailearning.top/api/specs/integration-guide`
+- 开放平台接入指南（纯 Markdown）：`https://ai-api.ailearning.top/api/specs/integration-guide?format=md`
+- OpenAPI 交互文档：`https://ai-api.ailearning.top/docs`
+- 当前部署水位：`https://ai-api.ailearning.top/api/specs/revision`
+
 ---
 
 ## 🛠️ CLI 插件开发与部署
@@ -89,57 +101,37 @@ uv run python -m agentplatform.cli.main registry
 # 2. 查阅平台 22 种富交互 ContentBlock 控件清单与调用样例
 uv run python -m agentplatform.cli.main widgets
 
-# 3. 快速初始化插件脚手架 (自动注入 AI 规范与依赖模板)
+# 3. 初始化 / 校验 / 本地调试 / 测试插件
 uv run python -m agentplatform.cli.main init my-assistant
-
-# 4. 校验清单规范与代码合法性
 uv run python -m agentplatform.cli.main validate ./my-assistant
-
-# 5. 本地交互式调试 (自动挂载 depends_on 共享能力，无需依赖远程服务器)
 uv run python -m agentplatform.cli.main dev ./my-assistant
-
-# 6. 执行自动化测试用例
 uv run python -m agentplatform.cli.main test ./my-assistant
 
-# 7. 部署到平台 (自动准入校验、依赖解析并入库助手市场)
-uv run python -m agentplatform.cli.main deploy ./my-assistant --target http://localhost:8000
-
-# 8. 一键从远程平台同步升级 SDK 包 + AI 规范 (平台能力更新后执行)
-uv run python -m agentplatform.cli.main update ./my-assistant --target http://localhost:8000
+# 4. 部署到平台 / 同步升级 SDK 包与 AI 规范
+uv run python -m agentplatform.cli.main deploy ./my-assistant --target https://ai-api.ailearning.top
+uv run python -m agentplatform.cli.main update ./my-assistant --target https://ai-api.ailearning.top
 ```
 
 ---
 
-## 🤝 商务合作
-
-对外私有化方案册(企业客户介绍):[docs/solution-brief.md](docs/solution-brief.md)
-
 ## 📚 详细文档
 
-- [部署与运维指南](docs/deployment.md)
+- [开放平台接入指南（对外精简版）](docs/PUBLIC_INTEGRATION_GUIDE.md)
+- [上层应用统一接入说明书](docs/APP_INTEGRATION_GUIDE.md)
+- [完整能力与成本账本](docs/CAPABILITIES_AND_COST.md)
 - [插件开发者开发指南](docs/plugin_development_guide.md)
-- [系统设计文档](docs/design/)
-- [示例插件：PRD 评审助手](docs/examples/plugins/prd-review-assistant/)
+- [部署与运维指南](docs/deployment.md)
+- [对外私有化方案册](docs/solution-brief.md)
+- [系统设计文档 (001 ~ 042)](docs/design/)
+- [协作者契约 (AGENTS.md)](AGENTS.md)
 
 ---
 
-## 📋 里程碑达成矩阵 (M0 ~ M15)
+## 📋 里程碑演进概览
 
-| 里程碑 | 状态 | 交付内容 |
+| 阶段 | 状态 | 主要交付 |
 | :--- | :---: | :--- |
-| **M0 · 项目脚手架与基础** | ✅ 已完成 | FastAPI + uv + SQLAlchemy + Next.js 14 + Docker Compose |
-| **M1 · 认证与用户体系** | ✅ 已完成 | Users 表迁移、Bcrypt、PyJWT (HS256)、Auth API 与前端登录注册 |
-| **M2 · Skill/Tool 注册表** | ✅ 已完成 | 复合版本约束解析、内置 PDF 解析/摘要/结构化输出能力 |
-| **M3 · LLM 网关与模型路由** | ✅ 已完成 | OpenAI 兼容 SSE 客户端、Fernet 加密、模型精准匹配与默认路由 |
-| **M4 · 插件动态加载与管理** | ✅ 已完成 | 插件动态加载器、依赖校验、启停/卸载/部署 API |
-| **M5 · Agent 运行时调度循环**| ✅ 已完成 | Tool/Skill 显式调用编排、嵌套 LLM 调用与多轮自纠调度循环 |
-| **M6 · 对话 API 与 SSE 流式**| ✅ 已完成 | 会话与消息信封管理、`delta`/`tool_call`/`done`/`error` 流式事件 |
-| **M7 · 富交互组件体系** | ✅ 已完成 | `interact_events` 迁移、22 种 Renderer、深度防爆与交互回传 |
-| **M8 · 前端 WebUI 平台** | ✅ 已完成 | 对话工作台、会话管理抽屉、助手广场、开发者控制台 |
-| **M9 · 插件 SDK 与 CLI** | ✅ 已完成 | Python SDK 装饰器、CLI（init/validate/dev/test/deploy/logs）、一键安装脚本与自升级 |
-| **M10 · 集成与示例** | ✅ 已完成 | PRD 评审示例插件闭环、E2E 集成测试、全套部署与开发者指南 |
-| **M11 · 端云协同 Browser Agent** | ✅ 已完成 | 交互回填续跑、WebSocket 隧道生产化、html_cleaner、可选依赖与本地回退 (T11.1-T11.11) |
-| **M12 · 知识库** | ✅ 已完成 | pgvector 检索、kb_search 工具、公共库发布、会话挂载、会话产出入库、shared 成员、助手挂载公共库 (T12.1-T12.17) |
-| **M13 · 内容型连接器** | ✅ P0 完成 | 连接器框架 + 网页适配器(SSRF 防护/robots/同域抓取) + 调度器 + 数据源管理 UI;GitHub/飞书/Confluence 排期中 |
-| **M14 · 个人工作台** | ✅ 已完成 | 双视图工作台、云端待办与 AI 联动 (tool:workbench_todo)、每日简报与归档、通知铃铛、新会话选择器 |
-| **M15 · 定时唤醒 Agent** | ✅ P0 完成 | Scheduled Agent Runs:任务调度执行器(复用会话链路)、晨报/巡检/自定义模板、自动简报落卡、失败通知 |
+| **M0 ~ M10 · 平台核心闭环** | ✅ 已完成 | FastAPI/Next.js 底座、认证、Skill/Tool 注册表、LLM 路由、插件加载、Agent Loop、SSE 信封、22 种富交互组件、SDK/CLI |
+| **M11 ~ M15 · 生态扩展** | ✅ 已完成 | 端云协同 Browser Agent、pgvector 知识库、内容连接器、个人工作台、定时唤醒 Agent |
+| **M22 ~ M45 · 渠道与 Harness 强化** | ✅ 已完成 | 飞书通道、邮箱验证、CLI 授权、意图预路由、工具守卫 (`tool_guard`)、payload 压缩卸载、自动续写、KB 所有权域、插件自定义渲染器与 HTTP 白名单 |
+| **M50 ~ M55 · 开放平台与中台化** | ✅ 已完成 | 轻量 LLM 直通、OpenAI 兼容 `/v1/chat/completions`、`/v1/decide`、统一图像/语音/LBS、账号名注册登录、行为埋点 SDK (`M53`)、运营中台与预算熔断 (`M54`)、MiMo 声音克隆与跨应用个人音色库 (`M55`) |
