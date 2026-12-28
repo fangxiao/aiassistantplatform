@@ -272,3 +272,123 @@ class TestOpsApiEndpoints:
         finally:
             app.dependency_overrides.pop(get_session, None)
             app.dependency_overrides.pop(get_current_user, None)
+
+    async def test_voice_tts_enforces_app_guard(self, monkeypatch, tmp_path: Path) -> None:
+        from agentplatform.api import voice as voice_api
+        from agentplatform.core.auth.dependencies import get_current_user
+        from agentplatform.core.voice import service as voice_service
+
+        guard_calls: list[str] = []
+        tts_calls = 0
+
+        async def _fake_guard(_db, app_id: str) -> None:
+            guard_calls.append(app_id)
+            if len(guard_calls) == 2:
+                raise HTTPException(status_code=429, detail={"code": "rate_limited", "message": "too many requests"})
+
+        fake_audio = tmp_path / "cached.mp3"
+        fake_audio.write_bytes(b"ID3-fake")
+
+        async def _fake_synth(*_args, **_kwargs):
+            nonlocal tts_calls
+            tts_calls += 1
+            return b"ID3-fake", "audio/mpeg", True, fake_audio
+
+        class _FakeDB:
+            async def commit(self) -> None:
+                pass
+
+        async def _fake_db():
+            yield _FakeDB()
+
+        async def _fake_user():
+            return SimpleNamespace(id=uuid.uuid4())
+
+        monkeypatch.setattr(voice_api, "enforce_app_guard", _fake_guard)
+        monkeypatch.setattr(voice_service, "synthesize_speech_cached", _fake_synth)
+        app.dependency_overrides[get_session] = _fake_db
+        app.dependency_overrides[get_current_user] = _fake_user
+        try:
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+                r1 = await ac.post(
+                    "/api/voice/tts",
+                    headers={"X-App-Id": "pc_huiben"},
+                    json={"text": "小兔子走进森林。", "return_url": True},
+                )
+                assert r1.status_code == 200, r1.text
+                assert r1.json()["cached"] is True
+
+                r2 = await ac.post(
+                    "/api/audio/tts",
+                    headers={"X-App-Id": "pc_huiben"},
+                    json={"text": "第二页旁白。", "return_url": True},
+                )
+                assert r2.status_code == 429, r2.text
+
+            assert guard_calls == ["pc_huiben", "pc_huiben"]
+            assert tts_calls == 1
+        finally:
+            app.dependency_overrides.pop(get_session, None)
+            app.dependency_overrides.pop(get_current_user, None)
+
+    async def test_mimo_voice_clone_and_style(self, monkeypatch) -> None:
+        import base64
+        from agentplatform.core.voice import service as voice_service
+
+        captured: list[dict] = []
+
+        async def _fake_mimo(cleaned, mimo_voice, timeout_s, *, style=None, reference_audio_data_url=None):
+            captured.append(
+                {
+                    "cleaned": cleaned,
+                    "mimo_voice": mimo_voice,
+                    "style": style,
+                    "ref": reference_audio_data_url,
+                }
+            )
+            return b"ID3-cloned"
+
+        monkeypatch.setattr(voice_service, "_call_mimo_tts", _fake_mimo)
+        ref_b64 = base64.b64encode(b"fake-wav-bytes").decode("ascii")
+        ref_url = f"data:audio/wav;base64,{ref_b64}"
+
+        audio, media_type, _hit, path1 = await voice_service.synthesize_speech_cached(
+            "小兔子晚安。",
+            style="温柔舒缓、语速放慢",
+            reference_audio=ref_url,
+            use_cache=False,
+        )
+        assert audio == b"ID3-cloned"
+        assert media_type == "audio/mpeg"
+        assert len(captured) == 1
+        assert captured[0]["style"] == "温柔舒缓、语速放慢"
+        assert captured[0]["ref"] == ref_url
+
+        # 缓存 key 必须区分不同 style / 参考音频
+        _, _, _, path2 = await voice_service.synthesize_speech_cached(
+            "小兔子晚安。",
+            style="活泼欢快、语速略快",
+            reference_audio=ref_url,
+            use_cache=False,
+        )
+        assert path1 != path2
+
+        # 拒绝外网 URL（防 SSRF）
+        with pytest.raises(voice_service.VoiceError):
+            await voice_service.synthesize_speech_cached(
+                "测试",
+                reference_audio="https://evil.example.com/a.wav",
+                use_cache=False,
+            )
+
+        # 克隆失败不静默降级到预设音色
+        async def _fail_mimo(*_a, **_kw):
+            return None
+
+        monkeypatch.setattr(voice_service, "_call_mimo_tts", _fail_mimo)
+        with pytest.raises(voice_service.VoiceError, match="声音克隆合成失败"):
+            await voice_service.synthesize_speech_cached(
+                "测试",
+                reference_audio=ref_url,
+                use_cache=False,
+            )

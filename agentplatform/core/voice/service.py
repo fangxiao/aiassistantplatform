@@ -358,13 +358,98 @@ def _split_tts_chunks(text: str, max_len: int = 800) -> list[str]:
     return chunks or [text[:max_len]]
 
 
-def _tts_cache_path(cleaned: str, voice: str, rate: str) -> Path:
+def _tts_cache_path(
+    cleaned: str,
+    voice: str,
+    rate: str,
+    *,
+    style: str | None = None,
+    ref_audio_hash: str | None = None,
+) -> Path:
     import hashlib
 
     cache_dir = Path.home() / ".agentplatform" / "tts_cache"
     cache_dir.mkdir(parents=True, exist_ok=True)
-    digest = hashlib.sha256(f"{cleaned}|{voice}|{rate}".encode("utf-8")).hexdigest()
+    parts = [cleaned, voice, rate]
+    if style or ref_audio_hash:
+        parts.extend([style or "", ref_audio_hash or ""])
+    digest = hashlib.sha256("|".join(parts).encode("utf-8")).hexdigest()
     return cache_dir / f"{digest}.mp3"
+
+
+_MAX_REF_AUDIO_BYTES = 10 * 1024 * 1024
+
+
+def _resolve_reference_audio_data_url(ref: str) -> tuple[str, str]:
+    """将参考音频（data URL 或平台 /api/files/raw URL）解析为 (data_url, sha256_hex)。
+
+    安全边界：不主动外拉任意 http(s) URL（防 SSRF）；本地路径仅允许 ~/.agentplatform 白名单根内。
+    """
+    import hashlib
+    from urllib.parse import parse_qs, unquote, urlparse
+
+    raw = (ref or "").strip()
+    if not raw:
+        raise VoiceError("参考音频为空")
+
+    if raw.startswith("data:"):
+        if ";base64," not in raw:
+            raise VoiceError("参考音频 data URL 必须为 base64 编码")
+        header, b64_part = raw.split(",", 1)
+        mime = header[5:].split(";", 1)[0].strip().lower()
+        if not mime.startswith("audio/"):
+            raise VoiceError("参考音频 MIME 类型必须为 audio/*")
+        try:
+            audio_bytes = base64.b64decode(b64_part, validate=True)
+        except Exception as exc:  # noqa: BLE001
+            raise VoiceError("参考音频 base64 解码失败") from exc
+        if not audio_bytes:
+            raise VoiceError("参考音频内容为空")
+        if len(audio_bytes) > _MAX_REF_AUDIO_BYTES:
+            raise VoiceError("参考音频超过 10MB 上限")
+        if mime in ("audio/mpeg", "audio/mp3"):
+            norm_mime = "audio/mp3"
+        elif mime in ("audio/wav", "audio/x-wav", "audio/wave"):
+            norm_mime = "audio/wav"
+        else:
+            suffix = ".webm" if "webm" in mime else ".m4a" if "mp4" in mime or "m4a" in mime else ".ogg"
+            wav_bytes = _transcode_to_wav_16k(audio_bytes, suffix)
+            if not wav_bytes:
+                raise VoiceError("参考音频格式转换失败，请上传 mp3 或 wav 格式")
+            audio_bytes = wav_bytes
+            norm_mime = "audio/wav"
+        digest = hashlib.sha256(audio_bytes).hexdigest()
+        return f"data:{norm_mime};base64,{base64.b64encode(audio_bytes).decode('ascii')}", digest
+
+    # 平台签名/相对 /api/files/raw?path=... URL（仅限 ~/.agentplatform 白名单根内）
+    parsed = urlparse(raw)
+    if "/api/files/raw" not in parsed.path:
+        raise VoiceError("参考音频仅支持 data:audio/*;base64,... 或本平台 /api/files/raw URL")
+    rel = unquote((parse_qs(parsed.query).get("path") or [""])[0]).strip()
+    if not rel or ".." in Path(rel).parts:
+        raise VoiceError("参考音频路径非法")
+    data_root = (Path.home() / ".agentplatform").resolve()
+    target = (data_root / rel).resolve()
+    if data_root not in target.parents or not target.is_file():
+        raise VoiceError("参考音频文件不存在或不可访问")
+    audio_bytes = target.read_bytes()
+    if not audio_bytes:
+        raise VoiceError("参考音频内容为空")
+    if len(audio_bytes) > _MAX_REF_AUDIO_BYTES:
+        raise VoiceError("参考音频超过 10MB 上限")
+    ext = target.suffix.lower()
+    if ext == ".mp3":
+        norm_mime = "audio/mp3"
+    elif ext == ".wav":
+        norm_mime = "audio/wav"
+    else:
+        wav_bytes = _transcode_to_wav_16k(audio_bytes, ext or ".webm")
+        if not wav_bytes:
+            raise VoiceError("参考音频格式转换失败，请上传 mp3 或 wav 格式")
+        audio_bytes = wav_bytes
+        norm_mime = "audio/wav"
+    digest = hashlib.sha256(audio_bytes).hexdigest()
+    return f"data:{norm_mime};base64,{base64.b64encode(audio_bytes).decode('ascii')}", digest
 
 
 def _tts_timeout() -> float:
@@ -381,17 +466,31 @@ def _is_english_voice(voice_name: str) -> bool:
     return v.startswith("en-") or v in ("mimo:chloe", "mimo:mia", "mimo:milo", "mimo:dean")
 
 
-async def _call_mimo_tts(cleaned: str, mimo_voice: str, timeout_s: float) -> bytes | None:
-    """调用小米 MiMo 2.5 TTS（带单次快速超时与最多 2 把 Key 容错，避免串行长等）。"""
+async def _call_mimo_tts(
+    cleaned: str,
+    mimo_voice: str,
+    timeout_s: float,
+    *,
+    style: str | None = None,
+    reference_audio_data_url: str | None = None,
+) -> bytes | None:
+    """调用小米 MiMo 2.5 TTS / VoiceClone（带单次快速超时与最多 2 把 Key 容错）。"""
     mimo_keys = _next_mimo_keys()
     if not mimo_keys:
         return None
     is_en = mimo_voice in ("Chloe", "Mia", "Milo", "Dean")
-    style_hint = (
+    default_hint = (
         "Speak like a warm, relaxed local friend strolling together. Natural pacing, crisp pronunciation."
         if is_en
         else "像老朋友并肩散步聊天一样自然松弛，语速适中略轻快，中文地名与专有名词连贯清晰不断字。"
     )
+    style_hint = (style or "").strip() or default_hint
+    model = (
+        settings.voice_mimo_tts_voiceclone_model
+        if reference_audio_data_url
+        else settings.voice_mimo_tts_model
+    )
+    voice_param = reference_audio_data_url or mimo_voice
     base = settings.voice_mimo_base_url.rstrip("/")
     client = _get_http_client()
     req_timeout = _tts_httpx_timeout(timeout_s)
@@ -405,12 +504,12 @@ async def _call_mimo_tts(cleaned: str, mimo_voice: str, timeout_s: float) -> byt
                     "User-Agent": "Mozilla/5.0",
                 },
                 json={
-                    "model": settings.voice_mimo_tts_model,
+                    "model": model,
                     "messages": [
                         {"role": "user", "content": style_hint},
                         {"role": "assistant", "content": cleaned},
                     ],
-                    "audio": {"format": "mp3", "voice": mimo_voice},
+                    "audio": {"format": "mp3", "voice": voice_param},
                 },
                 timeout=req_timeout,
             )
@@ -419,9 +518,9 @@ async def _call_mimo_tts(cleaned: str, mimo_voice: str, timeout_s: float) -> byt
                 b64 = aud.get("data") or ""
                 if b64:
                     return base64.b64decode(b64)
-            logger.warning("MiMo TTS HTTP %s: %s", resp.status_code, resp.text[:160])
+            logger.warning("MiMo TTS (%s) HTTP %s: %s", model, resp.status_code, resp.text[:160])
         except Exception as exc:  # noqa: BLE001
-            logger.warning("MiMo TTS error (timeout=%.1fs): %s", timeout_s, exc)
+            logger.warning("MiMo TTS (%s) error (timeout=%.1fs): %s", model, timeout_s, exc)
     return None
 
 
@@ -483,9 +582,30 @@ async def _call_edge_tts(cleaned: str, edge_voice: str, rate: str, timeout_s: fl
     return None
 
 
-async def _synthesize_single_chunk(cleaned: str, target_voice: str, rate: str) -> tuple[bytes, str]:
-    """多引擎双向快速容灾 TTS：单引擎超时立即切换下一引擎，防止单点抖动拖垮体验。"""
+async def _synthesize_single_chunk(
+    cleaned: str,
+    target_voice: str,
+    rate: str,
+    *,
+    style: str | None = None,
+    reference_audio_data_url: str | None = None,
+) -> tuple[bytes, str]:
+    """多引擎双向快速容灾 TTS：单引擎超时立即切换下一引擎；声音克隆失败不静默降级为预设音色。"""
     timeout_s = _tts_timeout()
+
+    # 0. 声音克隆模式（MiMo mimo-v2.5-tts-voiceclone）
+    if reference_audio_data_url:
+        audio = await _call_mimo_tts(
+            cleaned,
+            "",
+            max(timeout_s, 15.0),
+            style=style,
+            reference_audio_data_url=reference_audio_data_url,
+        )
+        if audio:
+            return audio, "audio/mpeg"
+        raise VoiceError("声音克隆合成失败: MiMo VoiceClone 不可用或未开通")
+
     is_en = _is_english_voice(target_voice)
     fallback_edge_voice = "en-US-JennyNeural" if is_en else settings.voice_default_tts_voice
     fallback_mimo_voice = "Chloe" if is_en else "冰糖"
@@ -493,7 +613,7 @@ async def _synthesize_single_chunk(cleaned: str, target_voice: str, rate: str) -
     # 1. 指定小米 MiMo 2.5 TTS -> 失败快速降级 edge-tts -> CosyVoice2
     if target_voice.startswith("mimo:"):
         mimo_voice = target_voice.split(":", 1)[1] or "mimo_default"
-        audio = await _call_mimo_tts(cleaned, mimo_voice, timeout_s)
+        audio = await _call_mimo_tts(cleaned, mimo_voice, timeout_s, style=style)
         if audio:
             return audio, "audio/mpeg"
         audio = await _call_edge_tts(cleaned, fallback_edge_voice, rate, timeout_s)
@@ -537,9 +657,11 @@ async def synthesize_speech_cached(
     lang: str | None = None,
     rate: str = "+7%",
     speed: float | None = None,
+    style: str | None = None,
+    reference_audio: str | None = None,
     use_cache: bool = True,
 ) -> tuple[bytes, str, bool, Path]:
-    """带内容哈希缓存、并发去重(singleflight)、口音映射与长文分段拼接的统一 TTS。
+    """带内容哈希缓存、并发去重(singleflight)、口音映射、声音克隆与长文分段拼接的统一 TTS。
 
     返回 (audio_bytes, media_type, cache_hit, cache_path)。
     """
@@ -549,16 +671,30 @@ async def synthesize_speech_cached(
     if len(cleaned) > 10000:
         cleaned = cleaned[:10000]
 
+    ref_data_url: str | None = None
+    ref_hash: str | None = None
+    if reference_audio and reference_audio.strip():
+        ref_data_url, ref_hash = _resolve_reference_audio_data_url(reference_audio)
+
     lang_key = (lang or "").strip().lower()
-    if voice and voice.strip():
+    if ref_data_url:
+        target_voice = "mimo:voiceclone"
+    elif voice and voice.strip():
         target_voice = voice.strip()
     elif lang_key in _LANG_DEFAULT_VOICES:
         target_voice = _LANG_DEFAULT_VOICES[lang_key]
     else:
         target_voice = settings.voice_default_tts_voice
 
+    effective_style = (style or "").strip() or None
     effective_rate = speed_to_rate(speed, fallback_rate=rate)
-    cache_path = _tts_cache_path(cleaned, target_voice, effective_rate)
+    cache_path = _tts_cache_path(
+        cleaned,
+        target_voice,
+        effective_rate,
+        style=effective_style,
+        ref_audio_hash=ref_hash,
+    )
     if use_cache and cache_path.exists() and cache_path.stat().st_size > 0:
         return cache_path.read_bytes(), "audio/mpeg", True, cache_path
 
@@ -581,7 +717,13 @@ async def synthesize_speech_cached(
         parts: list[bytes] = []
         media_type = "audio/mpeg"
         for part_text in chunks:
-            audio_bytes, media_type = await _synthesize_single_chunk(part_text, target_voice, effective_rate)
+            audio_bytes, media_type = await _synthesize_single_chunk(
+                part_text,
+                target_voice,
+                effective_rate,
+                style=effective_style,
+                reference_audio_data_url=ref_data_url,
+            )
             parts.append(audio_bytes)
         merged = b"".join(parts)
         if use_cache and merged:
