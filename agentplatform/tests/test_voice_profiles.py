@@ -32,7 +32,7 @@ async def test_voice_profiles_crud_isolation_limits_and_tts(
         "_resolve_profile_path",
         lambda rel_path: (tmp_path / rel_path).resolve(),
     )
-    monkeypatch.setattr(voice_service, "_transcode_to_wav_16k", lambda raw, _suffix: b"RIFF-fake-wav-" + raw[:8])
+    monkeypatch.setattr(voice_service, "convert_to_wav_sync", lambda raw, _suffix: b"RIFF-fake-wav-" + raw[:8])
     monkeypatch.setattr(settings, "voice_profile_max_per_user", 2)
 
     user_a = SimpleNamespace(id=uuid.uuid4())

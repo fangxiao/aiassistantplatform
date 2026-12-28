@@ -109,7 +109,7 @@ async def create_voice_profile(
         raise VoiceProfileLimitError(f"每个用户最多保存 {max_per_user} 个个人音色，请先删除旧音色")
 
     suffix = _guess_suffix(filename, content_type)
-    wav_bytes = voice_service._transcode_to_wav_16k(audio_bytes, suffix)
+    wav_bytes = voice_service.convert_to_wav_sync(audio_bytes, suffix)
     if not wav_bytes:
         raise VoiceProfileError("参考音频转码失败，请上传有效的 wav/mp3/m4a/webm 音频")
     if len(wav_bytes) > max_bytes:

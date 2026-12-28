@@ -413,7 +413,7 @@ def _resolve_reference_audio_data_url(ref: str) -> tuple[str, str]:
             norm_mime = "audio/wav"
         else:
             suffix = ".webm" if "webm" in mime else ".m4a" if "mp4" in mime or "m4a" in mime else ".ogg"
-            wav_bytes = _transcode_to_wav_16k(audio_bytes, suffix)
+            wav_bytes = convert_to_wav_sync(audio_bytes, suffix)
             if not wav_bytes:
                 raise VoiceError("参考音频格式转换失败，请上传 mp3 或 wav 格式")
             audio_bytes = wav_bytes
@@ -443,7 +443,7 @@ def _resolve_reference_audio_data_url(ref: str) -> tuple[str, str]:
     elif ext == ".wav":
         norm_mime = "audio/wav"
     else:
-        wav_bytes = _transcode_to_wav_16k(audio_bytes, ext or ".webm")
+        wav_bytes = convert_to_wav_sync(audio_bytes, ext or ".webm")
         if not wav_bytes:
             raise VoiceError("参考音频格式转换失败，请上传 mp3 或 wav 格式")
         audio_bytes = wav_bytes
