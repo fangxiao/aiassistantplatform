@@ -41,20 +41,53 @@
 
 ## 🏗️ 架构概览
 
-```text
-L6 上层应用生态
- ├── 独立垂直应用（AI Learning Hub / 学生工作台 / AI 导游 / AI 造型 / BrowserAgent 白泽 / 绘本等）
- └── 平台内插件生态（学习套件 / 公众号排版 / 穿搭顾问 / 定时助手 …）
-          ▲  统一 Bearer (PAT/JWT) · X-App-Id 归因 · 限流熔断
-L4-L3 墨枢 AgentPlatform (FastAPI + Next.js 14)
- ├── 开放平台 API (/api/auth, /api/llm, /v1/chat/completions, /v1/decide, /api/voice, /api/images, /api/files, /api/geo, /api/ops)
- ├── Agent 运行时 & 插件注册表 (Tool Guard / 压缩续写 / 22 种 ContentBlock / Skill & Tool SemVer 复用)
- ├── 知识库 (pgvector) & 记忆 & 附件/个人音色库持久化 (~/.agentplatform/)
- └── 运营中台 (行为埋点 SDK / 热配置 / Bad Case 池 / 每日巡检 / 飞书告警)
-          ▲
-L2 存储与上游模型
- ├── PostgreSQL 16 (pgvector) + Redis 7
- └── 统一模型网关 / 直连通道 (文本 / 多模态 / 图像 / 语音 ASR & TTS & VoiceClone / SearXNG / 高德 LBS)
+```mermaid
+flowchart TB
+  subgraph L6["L6 · 上层应用生态"]
+    direction LR
+    A1["AI Learning Hub"]
+    A2["学生工作台"]
+    A3["AI 导游"]
+    A4["AI 造型"]
+    A5["BrowserAgent 白泽"]
+    A6["绘本 pc_huiben"]
+    A7["平台内插件生态"]
+  end
+
+  subgraph L4["L4-L3 · 墨枢 AgentPlatform (FastAPI + Next.js 14)"]
+    direction TB
+    subgraph API["开放平台统一 API 层 (Bearer PAT/JWT · X-App-Id 归因 · 限流熔断)"]
+      direction LR
+      P1["统一账号中心<br/>/api/auth/*"]
+      P2["轻量 LLM & 决策<br/>/api/llm/complete · /v1/decide"]
+      P3["Agent 对话<br/>/v1/chat/completions · SSE"]
+      P4["语音中台 & 音色库<br/>/api/voice/* (M55)"]
+      P5["图像与附件<br/>/api/images/* · /api/files/*"]
+      P6["地理 LBS & 运营<br/>/api/geo/* · /api/ops/*"]
+    end
+
+    subgraph CORE["核心运行时与中台层"]
+      direction LR
+      C1["Agent Loop & Tool Guard<br/>压缩卸载 · 自动续写"]
+      C2["Skill/Tool 注册表<br/>SemVer depends_on 复用"]
+      C3["22 种 ContentBlock<br/>& 插件自定义渲染器"]
+      C4["知识库 RAG (pgvector)<br/>& 长期记忆"]
+      C5["运营与稳定性中台<br/>埋点 SDK · 热配置 · Bad Case"]
+    end
+  end
+
+  subgraph L2["L2 · 存储与上游基础设施"]
+    direction LR
+    S1["PostgreSQL 16 + pgvector"]
+    S2["Redis 7"]
+    S3["本地持久化存储<br/>uploads / tts_cache / voice_clones"]
+    S4["统一模型网关 & 直连通道<br/>文本 / 多模态 / 图像 / 语音 / VoiceClone"]
+    S5["SearXNG 搜索 & 高德 LBS"]
+  end
+
+  L6 --> API
+  API --> CORE
+  CORE --> L2
 ```
 
 ---
