@@ -263,6 +263,8 @@ class Settings(BaseSettings):
     voice_mimo_asr_model: str = "mimo-v2.5-asr"
     voice_mimo_tts_model: str = "mimo-v2.5-tts"
     voice_mimo_tts_voiceclone_model: str = "mimo-v2.5-tts-voiceclone"
+    voice_profile_max_per_user: int = 5
+    voice_profile_max_bytes: int = 5 * 1024 * 1024
     voice_siliconflow_base_url: str = "https://api.siliconflow.cn/v1"
     voice_siliconflow_api_key: str = ""
     voice_siliconflow_asr_model: str = "FunAudioLLM/SenseVoiceSmall"
