@@ -151,7 +151,7 @@ async def github_login(request: Request) -> Response:
     """跳转 GitHub 授权(回调自动建号/绑定,同邮箱即绑定)。"""
     if not (settings.github_client_id and settings.github_client_secret):
         raise HTTPException(
-            status_code=503,
+            status_code=404,
             detail={"code": "not_configured", "message": "GitHub 登录未配置(缺 GITHUB_CLIENT_ID/SECRET)"},
         )
     from urllib.parse import quote as _q
@@ -176,7 +176,7 @@ async def github_callback(
 ) -> Response:
     """换 token → 取身份与 primary 邮箱 → 绑定或建号 → 双令牌回前端。"""
     if not (settings.github_client_id and settings.github_client_secret):
-        raise HTTPException(status_code=503, detail={"code": "not_configured", "message": "GitHub 登录未配置"})
+        raise HTTPException(status_code=404, detail={"code": "not_configured", "message": "GitHub 登录未配置"})
     if not check_oauth_state(request, state):
         return RedirectResponse("/auth?error=oauth_state")
     redirect_uri = f"{_request_base(request) or (settings.public_api_base or '').rstrip('/')}/api/auth/github/callback"
