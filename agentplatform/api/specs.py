@@ -91,11 +91,130 @@ async def deployed_revision() -> dict:
     return {"rev": _deployed_rev()}
 
 
+def _markdown_to_html(md_text: str) -> str:
+    """零依赖服务端 Markdown -> HTML 渲染器（标题、引用、列表、表格、代码块、分割线、行内语法）。"""
+    import html
+    import re
+
+    def inline(s: str) -> str:
+        t = html.escape(s)
+        t = re.sub(r"`([^`]+)`", r"<code>\1</code>", t)
+        t = re.sub(r"\*\*([^*]+)\*\*", r"<strong>\1</strong>", t)
+        t = re.sub(
+            r"\[([^\]]+)\]\((https?://[^)]+)\)",
+            r'<a href="\2" target="_blank" rel="noopener">\1</a>',
+            t,
+        )
+        return t
+
+    lines = md_text.splitlines()
+    out: list[str] = []
+    in_code = False
+    code_buf: list[str] = []
+    in_ul = False
+    in_ol = False
+    in_table = False
+    table_rows: list[str] = []
+
+    def flush_lists() -> None:
+        nonlocal in_ul, in_ol
+        if in_ul:
+            out.append("</ul>")
+            in_ul = False
+        if in_ol:
+            out.append("</ol>")
+            in_ol = False
+
+    def flush_table() -> None:
+        nonlocal in_table, table_rows
+        if not in_table:
+            return
+        rows_html: list[str] = []
+        for idx, r in enumerate(table_rows):
+            cells = [c.strip() for c in r.strip().strip("|").split("|")]
+            if idx == 1 and all(re.match(r"^:?-{3,}:?$", c) for c in cells):
+                continue
+            tag = "th" if idx == 0 else "td"
+            rows_html.append("<tr>" + "".join(f"<{tag}>{inline(c)}</{tag}>" for c in cells) + "</tr>")
+        out.append("<table>" + "".join(rows_html) + "</table>")
+        in_table = False
+        table_rows = []
+
+    for line in lines:
+        if line.startswith("```"):
+            flush_lists()
+            flush_table()
+            if not in_code:
+                in_code = True
+                code_buf = []
+            else:
+                out.append('<pre class="code"><code>' + html.escape("\n".join(code_buf)) + "</code></pre>")
+                in_code = False
+            continue
+        if in_code:
+            code_buf.append(line)
+            continue
+
+        stripped = line.strip()
+        if stripped.startswith("|") and stripped.endswith("|"):
+            flush_lists()
+            in_table = True
+            table_rows.append(stripped)
+            continue
+        flush_table()
+
+        if not stripped:
+            flush_lists()
+            continue
+        if re.match(r"^---+$", stripped):
+            flush_lists()
+            out.append("<hr />")
+            continue
+        m_h = re.match(r"^(#{1,4})\s+(.*)$", line)
+        if m_h:
+            flush_lists()
+            lv = len(m_h.group(1))
+            out.append(f"<h{lv}>{inline(m_h.group(2))}</h{lv}>")
+            continue
+        if re.match(r"^>\s?", line):
+            flush_lists()
+            out.append(f"<blockquote>{inline(re.sub(r'^>\s?', '', line))}</blockquote>")
+            continue
+        m_ul = re.match(r"^\s*[-*]\s+(.*)$", line)
+        if m_ul:
+            if in_ol:
+                out.append("</ol>")
+                in_ol = False
+            if not in_ul:
+                out.append("<ul>")
+                in_ul = True
+            out.append(f"<li>{inline(m_ul.group(1))}</li>")
+            continue
+        m_ol = re.match(r"^\s*\d+\.\s+(.*)$", line)
+        if m_ol:
+            if in_ul:
+                out.append("</ul>")
+                in_ul = False
+            if not in_ol:
+                out.append("<ol>")
+                in_ol = True
+            out.append(f"<li>{inline(m_ol.group(1))}</li>")
+            continue
+        flush_lists()
+        out.append(f"<p>{inline(line)}</p>")
+
+    if in_code:
+        out.append('<pre class="code"><code>' + html.escape("\n".join(code_buf)) + "</code></pre>")
+    flush_lists()
+    flush_table()
+    return "\n".join(out)
+
+
 def _render_guide_html(md_text: str, rev: str) -> str:
-    """将 Markdown 接入文档渲染为清爽的零依赖单页 HTML(含一键复制纯 MD 链接)。"""
+    """将 Markdown 接入文档在服务端直接渲染为清爽的零依赖 HTML 页面。"""
     import html
 
-    escaped = html.escape(md_text)
+    body_html = _markdown_to_html(md_text)
     return f"""<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -113,8 +232,7 @@ def _render_guide_html(md_text: str, rev: str) -> str:
   .btn:hover {{ border-color: var(--accent); color: var(--accent); }}
   main {{ max-width: 920px; margin: 24px auto 48px; padding: 0 16px; }}
   article {{ background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 28px 32px; box-shadow: 0 1px 2px rgba(15,23,42,0.04); }}
-  pre.doc {{ white-space: pre-wrap; word-break: break-word; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "PingFang SC", monospace; font-size: 13.5px; line-height: 1.75; margin: 0; color: #1e293b; }}
-  h1, h2, h3 {{ color: #0f172a; line-height: 1.35; margin: 1.4em 0 0.5em; }}
+  h1, h2, h3, h4 {{ color: #0f172a; line-height: 1.35; margin: 1.4em 0 0.5em; }}
   h1 {{ margin-top: 0; font-size: 24px; border-bottom: 1px solid var(--line); padding-bottom: 12px; }}
   h2 {{ font-size: 18px; border-bottom: 1px solid #f1f5f9; padding-bottom: 6px; }}
   h3 {{ font-size: 15px; }}
@@ -129,6 +247,8 @@ def _render_guide_html(md_text: str, rev: str) -> str:
   th, td {{ border: 1px solid var(--line); padding: 8px 10px; text-align: left; vertical-align: top; }}
   th {{ background: #f8fafc; font-weight: 600; }}
   hr {{ border: none; border-top: 1px solid var(--line); margin: 1.6em 0; }}
+  a {{ color: var(--accent); text-decoration: none; }}
+  a:hover {{ text-decoration: underline; }}
   @media (max-width: 640px) {{ article {{ padding: 18px 16px; }} }}
 </style>
 </head>
@@ -142,60 +262,10 @@ def _render_guide_html(md_text: str, rev: str) -> str:
     </div>
   </div>
   <main>
-    <article id="content"><pre class="doc">{escaped}</pre></article>
+    <article id="content">
+{body_html}
+    </article>
   </main>
-  <script id="raw-md" type="text/plain">{escaped}</script>
-  <script>
-  (function () {{
-    var src = document.getElementById("raw-md").textContent || "";
-    function esc(s) {{ return s.replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;"); }}
-    function inline(s) {{
-      return esc(s)
-        .replace(/`([^`]+)`/g, "<code>$1</code>")
-        .replace(/\\*\\*([^*]+)\\*\\*/g, "<strong>$1</strong>")
-        .replace(/\\[([^\\]]+)\\]\\((https?:\\/\\/[^\\)]+)\\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
-    }}
-    var lines = src.split(/\\r?\\n/), out = [], inCode = false, codeBuf = [], inUl = false, inTable = false, tableRows = [];
-    function flushUl() {{ if (inUl) {{ out.push("</ul>"); inUl = false; }} }}
-    function flushTable() {{
-      if (!inTable) return;
-      var html = "<table>";
-      tableRows.forEach(function (r, idx) {{
-        var cells = r.replace(/^\\||\\|$/g, "").split("|").map(function (c) {{ return c.trim(); }});
-        if (idx === 1 && cells.every(function (c) {{ return /^:?-{{3,}}:?$/.test(c); }})) return;
-        var tag = idx === 0 ? "th" : "td";
-        html += "<tr>" + cells.map(function (c) {{ return "<" + tag + ">" + inline(c) + "</" + tag + ">"; }}).join("") + "</tr>";
-      }});
-      out.push(html + "</table>");
-      inTable = false; tableRows = [];
-    }}
-    for (var i = 0; i < lines.length; i++) {{
-      var l = lines[i];
-      if (/^```/.test(l)) {{
-        flushUl(); flushTable();
-        if (!inCode) {{ inCode = true; codeBuf = []; }}
-        else {{ out.push('<pre class="code"><code>' + esc(codeBuf.join("\\n")) + "</code></pre>"); inCode = false; }}
-        continue;
-      }}
-      if (inCode) {{ codeBuf.push(l); continue; }}
-      if (/^\\|.*\\|$/.test(l.trim())) {{ flushUl(); inTable = true; tableRows.push(l.trim()); continue; }}
-      else {{ flushTable(); }}
-      if (!l.trim()) {{ flushUl(); continue; }}
-      if (/^---+$/.test(l.trim())) {{ flushUl(); out.push("<hr />"); continue; }}
-      var h = l.match(/^(#{{1,3}})\\s+(.*)$/);
-      if (h) {{ flushUl(); var lv = h[1].length; out.push("<h" + lv + ">" + inline(h[2]) + "</h" + lv + ">"); continue; }}
-      if (/^>\\s?/.test(l)) {{ flushUl(); out.push("<blockquote>" + inline(l.replace(/^>\\s?/, "")) + "</blockquote>"); continue; }}
-      var li = l.match(/^\\s*[-*]\\s+(.*)$/);
-      if (li) {{ if (!inUl) {{ out.push("<ul>"); inUl = true; }} out.push("<li>" + inline(li[1]) + "</li>"); continue; }}
-      var ol = l.match(/^\\s*\\d+\\.\\s+(.*)$/);
-      if (ol) {{ if (!inUl) {{ out.push("<ul>"); inUl = true; }} out.push("<li>" + inline(ol[1]) + "</li>"); continue; }}
-      flushUl();
-      out.push("<p>" + inline(l) + "</p>");
-    }}
-    flushUl(); flushTable();
-    document.getElementById("content").innerHTML = out.join("\\n");
-  }})();
-  </script>
 </body>
 </html>"""
 
