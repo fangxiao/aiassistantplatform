@@ -45,9 +45,41 @@ async def get_balance(
     user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
     app_id = get_app_id()
-    return await points_service.get_balance_summary(
+    res = await points_service.get_balance_summary(
         session, user_id=user.id, app_id=app_id
     )
+    await session.commit()
+    return res
+
+
+@router.post("/daily-checkin")
+async def daily_checkin(
+    session: AsyncSession = Depends(get_session),
+    user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    """每日登录领取积分（默认 100 分，全生态每日限领 1 次，幂等防重）。"""
+    app_id = get_app_id()
+    await enforce_app_guard(session, app_id)
+    try:
+        res = await points_service.claim_daily_checkin(
+            session, user_id=user.id, app_id=app_id
+        )
+        await session.commit()
+    except points_service.PointsError as exc:
+        await session.rollback()
+        raise HTTPException(
+            status_code=exc.status_code,
+            detail={"code": exc.code, "message": str(exc)},
+        ) from exc
+
+    if not res.get("already_claimed"):
+        record_server_event_bg(
+            event_name="points_daily_checkin",
+            user_id=str(user.id),
+            app_id=app_id,
+            props={"amount": res["amount"]},
+        )
+    return res
 
 
 @router.post("/earn")

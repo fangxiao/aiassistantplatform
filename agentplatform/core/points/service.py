@@ -136,6 +136,115 @@ async def _get_today_stats(
     return today_earned, today_redeemed
 
 
+def _today_str() -> str:
+    return datetime.now(UTC).strftime("%Y-%m-%d")
+
+
+async def _ensure_welcome_bonus_locked(
+    session: AsyncSession,
+    *,
+    acc: UserPointsAccount,
+) -> bool:
+    """新用户（及存量未领过的用户）终身一次自动发放新手礼包积分（不占每日活动上限）。"""
+    bonus = max(0, int(settings.points_welcome_bonus))
+    if bonus <= 0:
+        return False
+    idem = f"welcome:{acc.user_id}"
+    existing = await _find_existing_entry(
+        session, user_id=acc.user_id, app_id="global", idempotency_key=idem
+    )
+    if existing is not None:
+        return False
+    acc.balance = int(acc.balance) + bonus
+    acc.lifetime_earned = int(acc.lifetime_earned) + bonus
+    acc.updated_at = datetime.now(UTC)
+    session.add(
+        PointsLedgerEntry(
+            user_id=acc.user_id,
+            app_id="global",
+            direction="earn",
+            amount=bonus,
+            quantity=1,
+            balance_after=int(acc.balance),
+            event_type="welcome_bonus",
+            idempotency_key=idem,
+            meta={"source": "auto_welcome"},
+        )
+    )
+    await session.flush()
+    return True
+
+
+async def claim_daily_checkin(
+    session: AsyncSession,
+    *,
+    user_id: uuid.UUID,
+    app_id: str,
+) -> dict[str, Any]:
+    """每日登录签到领取积分（全生态共享，同一 UTC 日只能领一次）。"""
+    bonus = max(0, int(settings.points_daily_checkin_bonus))
+    clean_app = _clean_app_id(app_id)
+    today = _today_str()
+    idem = f"daily_checkin:{today}"
+
+    acc = await _get_or_create_account(session, user_id, for_update=True)
+    await _ensure_welcome_bonus_locked(session, acc=acc)
+
+    existing = await _find_existing_entry(
+        session, user_id=user_id, app_id="global", idempotency_key=idem
+    )
+    today_earned, today_redeemed = await _get_today_stats(
+        session, user_id=user_id, app_id=clean_app
+    )
+    limits = await _resolve_limits(session, clean_app)
+    if existing is not None:
+        return {
+            "ok": True,
+            "idempotent": True,
+            "already_claimed": True,
+            "entry_id": str(existing.id),
+            "amount": int(existing.amount),
+            "balance": int(acc.balance),
+            "today_earned": today_earned,
+            "today_earn_limit": limits["earn_limit"],
+            "today_redeemed": today_redeemed,
+            "today_redeem_limit": limits["redeem_limit"],
+        }
+
+    if bonus <= 0:
+        raise PointsError("每日签到奖励当前未开启")
+
+    acc.balance = int(acc.balance) + bonus
+    acc.lifetime_earned = int(acc.lifetime_earned) + bonus
+    acc.updated_at = datetime.now(UTC)
+    entry = PointsLedgerEntry(
+        user_id=user_id,
+        app_id="global",
+        direction="earn",
+        amount=bonus,
+        quantity=1,
+        balance_after=int(acc.balance),
+        event_type="daily_checkin",
+        idempotency_key=idem,
+        meta={"date": today, "trigger_app": clean_app},
+    )
+    session.add(entry)
+    await session.flush()
+
+    return {
+        "ok": True,
+        "idempotent": False,
+        "already_claimed": False,
+        "entry_id": str(entry.id),
+        "amount": bonus,
+        "balance": int(acc.balance),
+        "today_earned": today_earned,
+        "today_earn_limit": limits["earn_limit"],
+        "today_redeemed": today_redeemed,
+        "today_redeem_limit": limits["redeem_limit"],
+    }
+
+
 async def get_balance_summary(
     session: AsyncSession,
     *,
@@ -143,23 +252,28 @@ async def get_balance_summary(
     app_id: str,
 ) -> dict[str, Any]:
     clean_app = _clean_app_id(app_id)
-    acc = (
-        await session.execute(
-            select(UserPointsAccount).where(UserPointsAccount.user_id == user_id)
-        )
-    ).scalar_one_or_none()
+    acc = await _get_or_create_account(session, user_id, for_update=True)
+    await _ensure_welcome_bonus_locked(session, acc=acc)
     today_earned, today_redeemed = await _get_today_stats(
         session, user_id=user_id, app_id=clean_app
+    )
+    checkin_entry = await _find_existing_entry(
+        session,
+        user_id=user_id,
+        app_id="global",
+        idempotency_key=f"daily_checkin:{_today_str()}",
     )
     limits = await _resolve_limits(session, clean_app)
     return {
         "app_id": clean_app,
-        "balance": int(acc.balance) if acc else 0,
-        "lifetime_earned": int(acc.lifetime_earned) if acc else 0,
+        "balance": int(acc.balance),
+        "lifetime_earned": int(acc.lifetime_earned),
         "today_earned": today_earned,
         "today_earn_limit": limits["earn_limit"],
         "today_redeemed": today_redeemed,
         "today_redeem_limit": limits["redeem_limit"],
+        "daily_checkin_bonus": max(0, int(settings.points_daily_checkin_bonus)),
+        "daily_checkin_claimed": checkin_entry is not None,
     }
 
 

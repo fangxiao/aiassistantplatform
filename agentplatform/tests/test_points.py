@@ -20,6 +20,8 @@ async def test_points_earn_idempotency_redeem_and_limits(
     session: AsyncSession,
     monkeypatch,
 ) -> None:
+    monkeypatch.setattr(settings, "points_welcome_bonus", 0)
+    monkeypatch.setattr(settings, "points_daily_checkin_bonus", 100)
     monkeypatch.setattr(settings, "points_daily_earn_limit", 100)
     monkeypatch.setattr(settings, "points_daily_redeem_limit", 2)
 

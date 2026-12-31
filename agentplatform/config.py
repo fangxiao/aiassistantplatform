@@ -267,7 +267,9 @@ class Settings(BaseSettings):
     voice_mimo_tts_voiceclone_model: str = "mimo-v2.5-tts-voiceclone"
     voice_profile_max_per_user: int = 5
     voice_profile_max_bytes: int = 5 * 1024 * 1024
-    # M56:跨应用统一积分账本默认每日限额（可在 app_configs.config 按应用热覆盖）
+    # M56:跨应用统一积分账本默认策略（可在 app_configs.config 按应用热覆盖）
+    points_welcome_bonus: int = 2000
+    points_daily_checkin_bonus: int = 100
     points_daily_earn_limit: int = 200
     points_daily_redeem_limit: int = 3
     voice_siliconflow_base_url: str = "https://api.siliconflow.cn/v1"
