@@ -163,6 +163,17 @@ async def redeem(
     return res
 
 
+@router.get("/tasks")
+async def tasks(
+    session: AsyncSession = Depends(get_session),
+    user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    """返回当前应用配置的每日积分任务及今日完成进度（零新表，读 app_configs 热配置）。"""
+    return await points_service.list_daily_tasks(
+        session, user_id=user.id, app_id=get_app_id()
+    )
+
+
 @router.get("/ledger")
 async def ledger(
     limit: int = Query(default=20, ge=1, le=100),

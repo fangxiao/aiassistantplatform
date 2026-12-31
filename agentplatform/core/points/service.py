@@ -465,6 +465,93 @@ async def redeem_points(
     }
 
 
+async def list_daily_tasks(
+    session: AsyncSession,
+    *,
+    user_id: uuid.UUID,
+    app_id: str,
+) -> dict[str, Any]:
+    """返回当前应用配置的每日积分任务清单及该用户今日完成进度（零新表）。
+
+    配置来源：app_configs.config["points_tasks"]（管理员可热改）。
+    未配置时默认返回全局「每日登录签到」任务。
+    """
+    clean_app = _clean_app_id(app_id)
+    day_start = _utc_day_start()
+    limits = await _resolve_limits(session, clean_app)
+    today_earned, _ = await _get_today_stats(session, user_id=user_id, app_id=clean_app)
+
+    # 读取热配置中的任务清单
+    configured_tasks: list[dict[str, Any]] = []
+    try:
+        cfg_row = await get_app_config(session, clean_app)
+        raw_tasks = (cfg_row.get("config") or {}).get("points_tasks")
+        if isinstance(raw_tasks, list):
+            configured_tasks = [t for t in raw_tasks if isinstance(t, dict) and t.get("event_type")]
+    except Exception:  # noqa: BLE001
+        pass
+
+    # 汇总今日各 event_type 完成次数（当前应用 + 全局 daily_checkin）
+    cnt_stmt = (
+        select(PointsLedgerEntry.event_type, func.count(PointsLedgerEntry.id))
+        .where(
+            PointsLedgerEntry.user_id == user_id,
+            PointsLedgerEntry.direction == "earn",
+            PointsLedgerEntry.created_at >= day_start,
+            PointsLedgerEntry.app_id.in_([clean_app, "global"]),
+        )
+        .group_by(PointsLedgerEntry.event_type)
+    )
+    counts: dict[str, int] = {
+        str(ev): int(c) for ev, c in (await session.execute(cnt_stmt)).all()
+    }
+
+    checkin_bonus = max(0, int(settings.points_daily_checkin_bonus))
+    has_checkin = any(t.get("event_type") == "daily_checkin" for t in configured_tasks)
+    tasks_out: list[dict[str, Any]] = []
+
+    if not has_checkin and checkin_bonus > 0:
+        done = counts.get("daily_checkin", 0)
+        tasks_out.append(
+            {
+                "event_type": "daily_checkin",
+                "title": "每日登录签到",
+                "description": "全生态每日限领 1 次",
+                "reward": checkin_bonus,
+                "daily_limit": 1,
+                "done_count": done,
+                "completed": done >= 1,
+                "action_type": "checkin",
+                "target_path": None,
+            }
+        )
+
+    for t in configured_tasks:
+        ev = str(t["event_type"]).strip()[:64]
+        daily_lim = max(0, int(t.get("daily_limit") or 1))
+        done = counts.get(ev, 0)
+        tasks_out.append(
+            {
+                "event_type": ev,
+                "title": str(t.get("title") or ev)[:64],
+                "description": str(t.get("description") or "")[:160],
+                "reward": max(0, int(t.get("reward") or 0)),
+                "daily_limit": daily_lim,
+                "done_count": done,
+                "completed": (daily_lim > 0 and done >= daily_lim),
+                "action_type": "checkin" if ev == "daily_checkin" else "navigate",
+                "target_path": t.get("target_path"),
+            }
+        )
+
+    return {
+        "app_id": clean_app,
+        "today_earned": today_earned,
+        "today_earn_limit": limits["earn_limit"],
+        "tasks": tasks_out,
+    }
+
+
 async def list_ledger(
     session: AsyncSession,
     *,
