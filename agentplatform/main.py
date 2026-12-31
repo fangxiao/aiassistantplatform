@@ -161,6 +161,7 @@ async def request_id_middleware(request: Request, call_next):
     import uuid as _uuid
 
     from agentplatform.core.analytics.context import (
+        get_app_id,
         reset_analytics_context,
         set_analytics_context,
     )
@@ -172,15 +173,18 @@ async def request_id_middleware(request: Request, call_next):
         request.headers.get("x-app-id"),
         request.headers.get("x-end-user-id"),
     )
+    app_id = get_app_id()
     t0 = _time.monotonic()
+    access_logger = logging.getLogger("uvicorn.error")
     try:
         response = await call_next(request)
         response.headers["X-Request-Id"] = rid
         latency_ms = int((_time.monotonic() - t0) * 1000)
         if request.url.path != "/api/health":
-            logger.info(
-                "http req_id=%s method=%s path=%s status=%d latency_ms=%d",
+            access_logger.info(
+                "http req_id=%s app_id=%s method=%s path=%s status=%d latency_ms=%d",
                 rid,
+                app_id,
                 request.method,
                 request.url.path,
                 response.status_code,
@@ -189,9 +193,10 @@ async def request_id_middleware(request: Request, call_next):
         return response
     except Exception:
         latency_ms = int((_time.monotonic() - t0) * 1000)
-        logger.exception(
-            "http_error req_id=%s method=%s path=%s latency_ms=%d",
+        access_logger.exception(
+            "http_error req_id=%s app_id=%s method=%s path=%s latency_ms=%d",
             rid,
+            app_id,
             request.method,
             request.url.path,
             latency_ms,

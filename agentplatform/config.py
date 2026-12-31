@@ -249,6 +249,8 @@ class Settings(BaseSettings):
     interceptor_data_masking: bool = False
     # 邮箱强制验证(20261010 家庭场景):登录须已验证;SMTP 未配时注册 fail-fast
     email_verification_required: bool = True
+    # 账号名免邀请码开放注册开关:防恶意批量注册
+    username_register_enabled: bool = True
     # 注册邮箱域名白名单(逗号分隔可覆盖):保证验证邮件可靠送达
     # 仅保留国内域+自有域:个人发信通道(QQ SMTP)对海外域送达不可靠,静默丢弃
     # (20261010 实测 gmail 收不到);阿里云邮件推送上线后恢复 gmail/outlook 等
@@ -265,6 +267,9 @@ class Settings(BaseSettings):
     voice_mimo_tts_voiceclone_model: str = "mimo-v2.5-tts-voiceclone"
     voice_profile_max_per_user: int = 5
     voice_profile_max_bytes: int = 5 * 1024 * 1024
+    # M56:跨应用统一积分账本默认每日限额（可在 app_configs.config 按应用热覆盖）
+    points_daily_earn_limit: int = 200
+    points_daily_redeem_limit: int = 3
     voice_siliconflow_base_url: str = "https://api.siliconflow.cn/v1"
     voice_siliconflow_api_key: str = ""
     voice_siliconflow_asr_model: str = "FunAudioLLM/SenseVoiceSmall"

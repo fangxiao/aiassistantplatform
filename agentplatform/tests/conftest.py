@@ -22,6 +22,7 @@ from agentplatform.core.llm.model import LlmEndpoint  # noqa: F401
 from agentplatform.core.agent.trace_model import AgentRoundTrace  # noqa: F401  表注册进 metadata
 from agentplatform.core.analytics.model import AnalyticsEvent  # noqa: F401  表注册进 metadata
 from agentplatform.core.ops.model import AppConfig, FeedbackEntry  # noqa: F401  表注册进 metadata
+from agentplatform.core.points.model import PointsLedgerEntry, UserPointsAccount  # noqa: F401  表注册进 metadata
 from agentplatform.core.voice.model import UserVoiceProfile  # noqa: F401  表注册进 metadata
 from agentplatform.core.message.model import Message  # noqa: F401
 from agentplatform.core.plugin.model import Plugin  # noqa: F401

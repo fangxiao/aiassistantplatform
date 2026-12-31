@@ -38,10 +38,25 @@ ssh -i "$KEY" "$HOST" "
   echo '  内容断言通过'
 "
 
-echo "▶ [4/6] 构建 + 滚动替换(旧容器继续服务至新镜像就绪)"
-ssh -i "$KEY" "$HOST" "cd /home/ubuntu/agentplatform && sudo docker compose up -d --build api web render 2>&1 | tail -1"
+echo "▶ [4/6] 磁盘预检 + 构建 + 滚动替换(旧容器继续服务至新镜像就绪)"
+# 支持传入指定服务(如: bash deploy/deploy-cloud.sh api)，避免只改后端时重编 Playwright/Next.js
+SERVICES="${*:-api web render}"
+ssh -i "$KEY" "$HOST" "
+  set -euo pipefail
+  AVAIL_KB=\$(df -Pk / | awk 'NR==2 {print \$4}')
+  echo \"  当前根盘可用: \$((AVAIL_KB/1024))MB\"
+  if [ \"\$AVAIL_KB\" -lt 3670016 ]; then
+    echo '  可用空间低于 3.5GB, 自动清理悬空镜像与构建缓存...'
+    sudo docker image prune -f >/dev/null || true
+    sudo docker builder prune -f >/dev/null || true
+    AVAIL_KB=\$(df -Pk / | awk 'NR==2 {print \$4}')
+    echo \"  清理后根盘可用: \$((AVAIL_KB/1024))MB\"
+  fi
+  cd /home/ubuntu/agentplatform
+  sudo docker compose up -d --build $SERVICES
+"
 # hub 20261021-1131 事故根治:显式迁移(与 lifespan 启动自动迁移双保险,幂等)
-ssh -i "$KEY" "$HOST" "cd /home/ubuntu/agentplatform && sudo docker compose exec -T api alembic upgrade head 2>&1 | tail -1"
+ssh -i "$KEY" "$HOST" "set -euo pipefail; cd /home/ubuntu/agentplatform && sudo docker compose exec -T api alembic upgrade head"
 
 echo "▶ [5/6] 健康探针"
 ssh -i "$KEY" "$HOST" "

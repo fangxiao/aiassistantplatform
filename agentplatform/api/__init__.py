@@ -34,6 +34,7 @@ from agentplatform.api import (
     openai_compat,
     ops,
     plugins,
+    points,
     registry,
     scheduler,
     specs,
@@ -81,5 +82,6 @@ api_router.include_router(ops.router)
 api_router.include_router(ops.admin_router)
 api_router.include_router(images.router)
 api_router.include_router(geo.router)
+api_router.include_router(points.router)
 
 

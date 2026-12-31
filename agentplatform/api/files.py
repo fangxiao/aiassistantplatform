@@ -209,7 +209,8 @@ async def download_file(
     )
 
 
-@router.api_route("/img", methods=["GET", "HEAD"])
+@router.get("/img", operation_id="proxy_image_get")
+@router.head("/img", operation_id="proxy_image_head")
 async def proxy_image(
     u: str = Query(..., description="外链图片 URL"),
     exp: str | None = Query(None, description="签名过期时间戳"),
@@ -285,6 +286,10 @@ async def upload_image(
 
     存 ~/.agentplatform/uploads/,返回白名单内可预览的 /api/files/raw URL。
     """
+    from agentplatform.core.analytics.context import get_app_id
+    from agentplatform.core.ops.guard import enforce_app_guard
+
+    await enforce_app_guard(db, get_app_id())
     raw_ct = (file.content_type or "").split(";", 1)[0].strip().lower()
     fname_lower = (file.filename or "").lower()
     # 允许图片、常见音频(webm/mp4/mpeg/wav/ogg 等)及单文档即问(pdf/md/txt/docx/xlsx/pptx)

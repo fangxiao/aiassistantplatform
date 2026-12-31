@@ -32,10 +32,77 @@ def _today_key() -> str:
     return datetime.now(UTC).strftime("%Y-%m-%d")
 
 
+_REDIS_CLIENT = None
+_REDIS_INIT_FAILED = False
+
+
+def _get_redis():
+    """懒加载 Redis 异步客户端（未安装/不可用时返回 None，自动回落内存窗口）。"""
+    global _REDIS_CLIENT, _REDIS_INIT_FAILED
+    if _REDIS_CLIENT is not None:
+        return _REDIS_CLIENT
+    if _REDIS_INIT_FAILED:
+        return None
+    try:
+        from agentplatform.config import settings
+        import redis.asyncio as aioredis
+
+        url = (getattr(settings, "redis_url", "") or "").strip()
+        if not url:
+            _REDIS_INIT_FAILED = True
+            return None
+        _REDIS_CLIENT = aioredis.from_url(url, socket_connect_timeout=0.5, socket_timeout=0.5)
+        return _REDIS_CLIENT
+    except Exception:  # noqa: BLE001
+        _REDIS_INIT_FAILED = True
+        return None
+
+
+async def _check_and_incr_rpm_redis(clean_app: str, rpm_limit: int) -> bool | None:
+    """用 Redis 固定 60s 窗口做跨进程/跨重启 RPM 限流；返回 True=放行, False=超限, None=回落内存。"""
+    rc = _get_redis()
+    if rc is None:
+        return None
+    try:
+        bucket = int(time.time()) // 60
+        key = f"ap:guard:rpm:{clean_app}:{bucket}"
+        count = await rc.incr(key)
+        if count == 1:
+            await rc.expire(key, 70)
+        return int(count) <= rpm_limit
+    except Exception:  # noqa: BLE001
+        return None
+
+
+async def _get_daily_tokens_redis(clean_app: str, today: str) -> int | None:
+    rc = _get_redis()
+    if rc is None:
+        return None
+    try:
+        val = await rc.get(f"ap:guard:tok:{today}:{clean_app}")
+        return int(val) if val is not None else 0
+    except Exception:  # noqa: BLE001
+        return None
+
+
+async def _incr_daily_tokens_redis(clean_app: str, today: str, tokens: int) -> None:
+    rc = _get_redis()
+    if rc is None:
+        return
+    try:
+        key = f"ap:guard:tok:{today}:{clean_app}"
+        new_val = await rc.incrby(key, int(tokens))
+        if new_val == int(tokens):
+            await rc.expire(key, 172800)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 async def enforce_app_guard(db: AsyncSession, app_id: str) -> None:
     """请求前置闸门:检查该 app_id 的 RPM 限流与每日 Token 预算上限。
 
-    未配置或上限为 0 时直接放行;超限时抛 HTTP 429,不连累其他应用。
+    未配置或上限为 0 时直接放行;优先使用 Redis 跨重启共享计数，Redis 不可用时回落内存;
+    超限时抛 HTTP 429,不连累其他应用。
     """
     clean_app = (app_id or "platform_web").strip()[:64] or "platform_web"
     try:
@@ -47,11 +114,8 @@ async def enforce_app_guard(db: AsyncSession, app_id: str) -> None:
     daily_budget = int(cfg.get("daily_token_budget") or 0)
 
     if rpm_limit > 0:
-        now = time.monotonic()
-        win = _RPM_WINDOWS[clean_app]
-        while win and now - win[0] > 60.0:
-            win.popleft()
-        if len(win) >= rpm_limit:
+        allowed_redis = await _check_and_incr_rpm_redis(clean_app, rpm_limit)
+        if allowed_redis is False:
             raise HTTPException(
                 status_code=429,
                 detail={
@@ -59,11 +123,26 @@ async def enforce_app_guard(db: AsyncSession, app_id: str) -> None:
                     "message": f"应用 {clean_app} 触发每分钟请求上限({rpm_limit} RPM),请稍后重试",
                 },
             )
-        win.append(now)
+        if allowed_redis is None:
+            now = time.monotonic()
+            win = _RPM_WINDOWS[clean_app]
+            while win and now - win[0] > 60.0:
+                win.popleft()
+            if len(win) >= rpm_limit:
+                raise HTTPException(
+                    status_code=429,
+                    detail={
+                        "code": "app_rate_limited",
+                        "message": f"应用 {clean_app} 触发每分钟请求上限({rpm_limit} RPM),请稍后重试",
+                    },
+                )
+            win.append(now)
 
     if daily_budget > 0:
         today = _today_key()
-        used = _DAILY_TOKENS.get((today, clean_app), 0)
+        redis_used = await _get_daily_tokens_redis(clean_app, today)
+        mem_used = _DAILY_TOKENS.get((today, clean_app), 0)
+        used = max(mem_used, redis_used or 0)
         if used >= daily_budget:
             raise HTTPException(
                 status_code=429,
@@ -83,6 +162,12 @@ def record_app_tokens(app_id: str, tokens: int, *, daily_budget: int = 0) -> int
     key = (today, clean_app)
     _DAILY_TOKENS[key] = _DAILY_TOKENS.get(key, 0) + int(tokens)
     used = _DAILY_TOKENS[key]
+
+    try:
+        loop = asyncio.get_running_loop()
+        loop.create_task(_incr_daily_tokens_redis(clean_app, today, int(tokens)))
+    except RuntimeError:
+        pass
 
     if daily_budget > 0 and used >= int(daily_budget * 0.8) and key not in _WARNED_TODAY:
         _WARNED_TODAY.add(key)

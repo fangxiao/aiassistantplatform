@@ -528,6 +528,11 @@ async def register_username(
     from agentplatform.core.auth.oauth_model import UserIdentity
 
     ip = _client_ip(request)
+    if not settings.username_register_enabled:
+        raise HTTPException(
+            status_code=403,
+            detail={"code": "registration_disabled", "message": "账号名开放注册已关闭"},
+        )
     if not settings.e2e_no_ratelimit and (not allow_ip_auth(ip) or not allow_ip_register(ip)):
         raise HTTPException(
             status_code=429, detail={"code": "rate_limited", "message": "操作过于频繁,请稍后再试"}

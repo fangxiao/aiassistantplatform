@@ -1,0 +1,381 @@
+"""跨应用统一积分账本服务层（M56）。
+
+核心不变量：
+1. 账户余额永不为负（行级锁 FOR UPDATE + DB CheckConstraint 双重保障）；
+2. (user_id, app_id, idempotency_key) 全局唯一，重复请求幂等返回原结果；
+3. 每日赚取上限（分）与每日兑换上限（份）按 (user_id, app_id, UTC日) 强校验，
+   可通过 app_configs.config 的 points_daily_earn_limit / points_daily_redeem_limit 热覆盖。
+"""
+
+from __future__ import annotations
+
+import uuid
+from datetime import UTC, datetime, time
+from typing import Any
+
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from agentplatform.config import settings
+from agentplatform.core.ops.service import get_app_config
+from agentplatform.core.points.model import PointsLedgerEntry, UserPointsAccount
+
+
+class PointsError(Exception):
+    status_code: int = 400
+    code: str = "points_error"
+
+
+class PointsInsufficientError(PointsError):
+    status_code = 400
+    code = "points_insufficient"
+
+
+class PointsLimitExceededError(PointsError):
+    status_code = 429
+    code = "points_daily_limit_exceeded"
+
+
+def _utc_day_start() -> datetime:
+    now = datetime.now(UTC)
+    return datetime.combine(now.date(), time.min, tzinfo=UTC)
+
+
+def _clean_app_id(app_id: str | None) -> str:
+    return (app_id or "platform_web").strip()[:64] or "platform_web"
+
+
+def _clean_idem_key(key: str) -> str:
+    k = (key or "").strip()
+    if not k:
+        raise PointsError("idempotency_key 不能为空")
+    if len(k) > 128:
+        raise PointsError("idempotency_key 过长（最长 128 字符）")
+    return k
+
+
+async def _resolve_limits(session: AsyncSession, app_id: str) -> dict[str, Any]:
+    earn_limit = max(0, int(settings.points_daily_earn_limit))
+    redeem_limit = max(0, int(settings.points_daily_redeem_limit))
+    earn_require_server = False
+    try:
+        cfg_row = await get_app_config(session, app_id)
+        cfg = cfg_row.get("config") or {}
+        if "points_daily_earn_limit" in cfg and cfg["points_daily_earn_limit"] is not None:
+            earn_limit = max(0, int(cfg["points_daily_earn_limit"]))
+        if "points_daily_redeem_limit" in cfg and cfg["points_daily_redeem_limit"] is not None:
+            redeem_limit = max(0, int(cfg["points_daily_redeem_limit"]))
+        if cfg.get("points_earn_require_server"):
+            earn_require_server = True
+    except Exception:  # noqa: BLE001  测试/表未就绪时用默认值
+        pass
+    return {
+        "earn_limit": earn_limit,
+        "redeem_limit": redeem_limit,
+        "earn_require_server": earn_require_server,
+    }
+
+
+async def _get_or_create_account(
+    session: AsyncSession,
+    user_id: uuid.UUID,
+    *,
+    for_update: bool = False,
+) -> UserPointsAccount:
+    stmt = select(UserPointsAccount).where(UserPointsAccount.user_id == user_id)
+    if for_update:
+        stmt = stmt.with_for_update()
+    acc = (await session.execute(stmt)).scalar_one_or_none()
+    if acc is not None:
+        return acc
+    acc = UserPointsAccount(
+        user_id=user_id,
+        balance=0,
+        lifetime_earned=0,
+        updated_at=datetime.now(UTC),
+    )
+    session.add(acc)
+    await session.flush()
+    if for_update:
+        stmt2 = (
+            select(UserPointsAccount)
+            .where(UserPointsAccount.user_id == user_id)
+            .with_for_update()
+        )
+        acc = (await session.execute(stmt2)).scalar_one()
+    return acc
+
+
+async def _get_today_stats(
+    session: AsyncSession,
+    *,
+    user_id: uuid.UUID,
+    app_id: str,
+) -> tuple[int, int]:
+    day_start = _utc_day_start()
+    earned_stmt = (
+        select(func.coalesce(func.sum(PointsLedgerEntry.amount), 0))
+        .where(
+            PointsLedgerEntry.user_id == user_id,
+            PointsLedgerEntry.app_id == app_id,
+            PointsLedgerEntry.direction == "earn",
+            PointsLedgerEntry.created_at >= day_start,
+        )
+    )
+    redeemed_stmt = (
+        select(func.coalesce(func.sum(PointsLedgerEntry.quantity), 0))
+        .where(
+            PointsLedgerEntry.user_id == user_id,
+            PointsLedgerEntry.app_id == app_id,
+            PointsLedgerEntry.direction == "redeem",
+            PointsLedgerEntry.created_at >= day_start,
+        )
+    )
+    today_earned = int((await session.execute(earned_stmt)).scalar_one() or 0)
+    today_redeemed = int((await session.execute(redeemed_stmt)).scalar_one() or 0)
+    return today_earned, today_redeemed
+
+
+async def get_balance_summary(
+    session: AsyncSession,
+    *,
+    user_id: uuid.UUID,
+    app_id: str,
+) -> dict[str, Any]:
+    clean_app = _clean_app_id(app_id)
+    acc = (
+        await session.execute(
+            select(UserPointsAccount).where(UserPointsAccount.user_id == user_id)
+        )
+    ).scalar_one_or_none()
+    today_earned, today_redeemed = await _get_today_stats(
+        session, user_id=user_id, app_id=clean_app
+    )
+    limits = await _resolve_limits(session, clean_app)
+    return {
+        "app_id": clean_app,
+        "balance": int(acc.balance) if acc else 0,
+        "lifetime_earned": int(acc.lifetime_earned) if acc else 0,
+        "today_earned": today_earned,
+        "today_earn_limit": limits["earn_limit"],
+        "today_redeemed": today_redeemed,
+        "today_redeem_limit": limits["redeem_limit"],
+    }
+
+
+async def _find_existing_entry(
+    session: AsyncSession,
+    *,
+    user_id: uuid.UUID,
+    app_id: str,
+    idempotency_key: str,
+) -> PointsLedgerEntry | None:
+    stmt = select(PointsLedgerEntry).where(
+        PointsLedgerEntry.user_id == user_id,
+        PointsLedgerEntry.app_id == app_id,
+        PointsLedgerEntry.idempotency_key == idempotency_key,
+    )
+    return (await session.execute(stmt)).scalar_one_or_none()
+
+
+async def earn_points(
+    session: AsyncSession,
+    *,
+    user_id: uuid.UUID,
+    app_id: str,
+    event_type: str,
+    amount: int,
+    idempotency_key: str,
+    meta: dict[str, Any] | None = None,
+    is_server_call: bool = True,
+) -> dict[str, Any]:
+    clean_app = _clean_app_id(app_id)
+    clean_idem = _clean_idem_key(idempotency_key)
+    clean_event = (event_type or "").strip()[:64]
+    if not clean_event:
+        raise PointsError("event_type 不能为空")
+    if amount <= 0 or amount > 10000:
+        raise PointsError("amount 必须在 1~10000 之间")
+
+    limits = await _resolve_limits(session, clean_app)
+    if limits["earn_require_server"] and not is_server_call:
+        raise PointsError("该应用已限制积分发放仅允许后端 PAT 调用")
+
+    acc = await _get_or_create_account(session, user_id, for_update=True)
+    existing = await _find_existing_entry(
+        session, user_id=user_id, app_id=clean_app, idempotency_key=clean_idem
+    )
+    if existing is not None:
+        today_earned, today_redeemed = await _get_today_stats(
+            session, user_id=user_id, app_id=clean_app
+        )
+        return {
+            "ok": True,
+            "idempotent": True,
+            "entry_id": str(existing.id),
+            "balance": int(acc.balance),
+            "amount": int(existing.amount),
+            "today_earned": today_earned,
+            "today_earn_limit": limits["earn_limit"],
+            "today_redeemed": today_redeemed,
+            "today_redeem_limit": limits["redeem_limit"],
+        }
+
+    today_earned, today_redeemed = await _get_today_stats(
+        session, user_id=user_id, app_id=clean_app
+    )
+    earn_limit = limits["earn_limit"]
+    if earn_limit > 0 and today_earned + amount > earn_limit:
+        raise PointsLimitExceededError(
+            f"今日积分获取已达上限（已获 {today_earned}/{earn_limit}，本次请求 {amount}）"
+        )
+
+    acc.balance = int(acc.balance) + int(amount)
+    acc.lifetime_earned = int(acc.lifetime_earned) + int(amount)
+    acc.updated_at = datetime.now(UTC)
+
+    entry = PointsLedgerEntry(
+        user_id=user_id,
+        app_id=clean_app,
+        direction="earn",
+        amount=int(amount),
+        quantity=1,
+        balance_after=int(acc.balance),
+        event_type=clean_event,
+        idempotency_key=clean_idem,
+        meta=meta,
+    )
+    session.add(entry)
+    await session.flush()
+
+    return {
+        "ok": True,
+        "idempotent": False,
+        "entry_id": str(entry.id),
+        "balance": int(acc.balance),
+        "amount": int(entry.amount),
+        "today_earned": today_earned + int(amount),
+        "today_earn_limit": earn_limit,
+        "today_redeemed": today_redeemed,
+        "today_redeem_limit": limits["redeem_limit"],
+    }
+
+
+async def redeem_points(
+    session: AsyncSession,
+    *,
+    user_id: uuid.UUID,
+    app_id: str,
+    reward_type: str,
+    cost: int,
+    quantity: int = 1,
+    idempotency_key: str,
+    meta: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    clean_app = _clean_app_id(app_id)
+    clean_idem = _clean_idem_key(idempotency_key)
+    clean_reward = (reward_type or "").strip()[:64]
+    if not clean_reward:
+        raise PointsError("reward_type 不能为空")
+    if cost <= 0 or cost > 100000:
+        raise PointsError("cost 必须为正整数（1~100000）")
+    if quantity <= 0 or quantity > 100:
+        raise PointsError("quantity 必须在 1~100 之间")
+    total_cost = int(cost) * int(quantity)
+
+    limits = await _resolve_limits(session, clean_app)
+    acc = await _get_or_create_account(session, user_id, for_update=True)
+    existing = await _find_existing_entry(
+        session, user_id=user_id, app_id=clean_app, idempotency_key=clean_idem
+    )
+    if existing is not None:
+        today_earned, today_redeemed = await _get_today_stats(
+            session, user_id=user_id, app_id=clean_app
+        )
+        return {
+            "ok": True,
+            "idempotent": True,
+            "entry_id": str(existing.id),
+            "reward_type": existing.event_type,
+            "quantity": int(existing.quantity),
+            "cost_total": int(existing.amount),
+            "balance": int(acc.balance),
+            "today_earned": today_earned,
+            "today_earn_limit": limits["earn_limit"],
+            "today_redeemed": today_redeemed,
+            "today_redeem_limit": limits["redeem_limit"],
+        }
+
+    today_earned, today_redeemed = await _get_today_stats(
+        session, user_id=user_id, app_id=clean_app
+    )
+    redeem_limit = limits["redeem_limit"]
+    if redeem_limit > 0 and today_redeemed + quantity > redeem_limit:
+        raise PointsLimitExceededError(
+            f"今日兑换次数已达上限（已兑 {today_redeemed}/{redeem_limit}，本次请求 {quantity}）"
+        )
+    if int(acc.balance) < total_cost:
+        raise PointsInsufficientError(
+            f"积分余额不足（当前 {int(acc.balance)}，需要 {total_cost}）"
+        )
+
+    acc.balance = int(acc.balance) - total_cost
+    acc.updated_at = datetime.now(UTC)
+
+    entry = PointsLedgerEntry(
+        user_id=user_id,
+        app_id=clean_app,
+        direction="redeem",
+        amount=total_cost,
+        quantity=int(quantity),
+        balance_after=int(acc.balance),
+        event_type=clean_reward,
+        idempotency_key=clean_idem,
+        meta=meta,
+    )
+    session.add(entry)
+    await session.flush()
+
+    return {
+        "ok": True,
+        "idempotent": False,
+        "entry_id": str(entry.id),
+        "reward_type": clean_reward,
+        "quantity": int(quantity),
+        "cost_total": total_cost,
+        "balance": int(acc.balance),
+        "today_earned": today_earned,
+        "today_earn_limit": limits["earn_limit"],
+        "today_redeemed": today_redeemed + int(quantity),
+        "today_redeem_limit": redeem_limit,
+    }
+
+
+async def list_ledger(
+    session: AsyncSession,
+    *,
+    user_id: uuid.UUID,
+    app_id: str | None = None,
+    limit: int = 20,
+) -> list[dict[str, Any]]:
+    capped = max(1, min(100, int(limit)))
+    stmt = select(PointsLedgerEntry).where(PointsLedgerEntry.user_id == user_id)
+    if app_id:
+        stmt = stmt.where(PointsLedgerEntry.app_id == _clean_app_id(app_id))
+    stmt = stmt.order_by(PointsLedgerEntry.created_at.desc()).limit(capped)
+    rows = list((await session.execute(stmt)).scalars().all())
+    return [
+        {
+            "id": str(r.id),
+            "app_id": r.app_id,
+            "direction": r.direction,
+            "amount": int(r.amount),
+            "quantity": int(r.quantity),
+            "balance_after": int(r.balance_after),
+            "event_type": r.event_type,
+            "idempotency_key": r.idempotency_key,
+            "meta": r.meta,
+            "created_at": r.created_at.isoformat() if r.created_at else None,
+        }
+        for r in rows
+    ]

@@ -4,6 +4,7 @@ services:
   pg:
     # pgvector 扩展镜像(M12 知识库,ADR 0004);与 postgres:15 同版本线
     image: pgvector/pgvector:pg15
+    restart: unless-stopped
     environment:
       POSTGRES_USER: agentplatform
       POSTGRES_PASSWORD: agentplatform
@@ -20,6 +21,7 @@ services:
 
   redis:
     image: redis:7-alpine
+    restart: unless-stopped
     ports:
       - "6379:6379"
     healthcheck:
@@ -32,6 +34,7 @@ services:
     build:
       context: .
       dockerfile: agentplatform/Dockerfile
+    restart: unless-stopped
     env_file:
       - path: .deploy.env        # deploy.sh 生成;可放 LLM/搜索等全部可选配置
         required: false
@@ -62,6 +65,7 @@ services:
     build:
       context: ./render_service
       dockerfile: Dockerfile
+    restart: unless-stopped
     ports:
       - "8001:8001"
     expose:
@@ -70,6 +74,7 @@ services:
       - default
 
   web:
+    restart: unless-stopped
     build:
       context: ./web
       dockerfile: Dockerfile

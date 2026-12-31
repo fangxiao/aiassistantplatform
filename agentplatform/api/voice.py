@@ -82,9 +82,14 @@ async def voice_asr(
     file: UploadFile = File(...),
     lang: str = Form(default="zh"),
     context: str = Form(default=""),
+    session: AsyncSession = Depends(get_session),
     _user: User = Depends(get_current_user),
 ) -> dict:
     """多级容灾语音转文字(支持 PAT / JWT 鉴权)。"""
+    app_id = get_app_id()
+    await enforce_app_guard(session, app_id)
+    await session.commit()
+
     audio_bytes = await file.read()
     if not audio_bytes:
         raise HTTPException(
@@ -103,6 +108,7 @@ async def voice_asr(
         record_server_event_bg(
             event_name="asr_use",
             user_id=str(_user.id),
+            app_id=app_id,
             props={"lang": lang, "size": len(audio_bytes)},
         )
         return res
@@ -196,6 +202,7 @@ async def create_profile(
     user: User = Depends(get_current_user),
 ) -> dict:
     """上传参考音频并创建个人克隆音色档案（统一转码为 16kHz 单声道 WAV 持久化）。"""
+    await enforce_app_guard(session, get_app_id())
     audio_bytes = await file.read()
     try:
         row = await voice_profiles.create_voice_profile(

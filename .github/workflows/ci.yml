@@ -32,6 +32,11 @@ jobs:
           python-version: "3.12"
       - name: 安装依赖
         run: uv sync --group dev
+      - name: Alembic 单头校验
+        run: |
+          HEADS=$(uv run alembic heads | wc -l)
+          echo "alembic heads count: $HEADS"
+          test "$HEADS" -eq 1
       - name: pytest(真实 PG 测试库)
         run: uv run pytest agentplatform/tests -q
 
